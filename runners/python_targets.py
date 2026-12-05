@@ -1,0 +1,104 @@
+"""Find traceable Python definitions without importing the workspace."""
+
+import ast
+
+
+HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "TRACE")
+
+
+def name_of(node):
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return ""
+
+
+def literal(node):
+    try:
+        return ast.literal_eval(node)
+    except (ValueError, TypeError, SyntaxError):
+        return None
+
+
+def argument(call, position, *names):
+    if len(call.args) > position:
+        return call.args[position]
+    return next((item.value for item in call.keywords if item.arg in names), None)
+
+
+def http_methods(call, default="GET"):
+    methods = literal(argument(call, len(call.args), "methods"))
+    if isinstance(methods, (list, tuple, set)):
+        known = sorted({value.upper() for value in methods if isinstance(value, str)}.intersection(HTTP_METHODS),
+                       key=HTTP_METHODS.index)
+        if known:
+            return known
+    return [default]
+
+
+def discover(source):
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+    registrations = {}
+    django_calls = {"path", "re_path"}
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("django.urls"):
+            django_calls.update(alias.asname or alias.name for alias in node.names if alias.name in django_calls)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        kind = name_of(node.func)
+        if kind not in django_calls | {"Route", "add_route", "add_api_route"}:
+            continue
+        location = literal(argument(node, 0, "route", "path"))
+        endpoint = argument(node, 1, "view", "endpoint")
+        if isinstance(location, str) and name_of(endpoint):
+            framework = "django" if kind in django_calls else "asgi"
+            registrations.setdefault(name_of(endpoint), []).append((framework, location, http_methods(node)))
+
+    def route(node, name, framework, location, methods, line):
+        return {"kind": "request", "name": name, "line": line, "definitionLine": node.lineno,
+                "framework": framework, "path": location, "methods": methods}
+
+    def function_targets(node, name, owner=None):
+        if node.name.startswith("test_"):
+            if owner is None or owner.name.startswith("Test") or any(name_of(base) == "TestCase" for base in owner.bases):
+                yield {"kind": "test", "name": name, "line": node.lineno, "definitionLine": node.lineno}
+            return
+        decorated = False
+        for decorator in node.decorator_list:
+            if not isinstance(decorator, ast.Call) or not isinstance(decorator.func, ast.Attribute):
+                continue
+            action = decorator.func.attr.upper()
+            if action not in (*HTTP_METHODS, "ROUTE", "API_ROUTE"):
+                continue
+            location = literal(argument(decorator, 0, "path", "rule"))
+            if not isinstance(location, str):
+                location = ""
+            elif location and not location.startswith("/"):
+                continue
+            framework = "asgi" if action == "API_ROUTE" else "auto"
+            methods = [action] if action in HTTP_METHODS else http_methods(decorator)
+            yield route(node, name, framework, location, methods, decorator.lineno)
+            decorated = True
+        endpoints = registrations.get(node.name, []) if owner is None else []
+        for framework, location, methods in endpoints:
+            yield route(node, name, framework, "/" + location.lstrip("/"), methods, node.lineno)
+        params = [*node.args.posonlyargs, *node.args.args]
+        if not decorated and not endpoints and len(params) > (owner is not None) and params[int(owner is not None)].arg == "request":
+            if owner is None or node.name.upper() in HTTP_METHODS:
+                methods = [node.name.upper()] if owner is not None else ["GET"]
+                yield route(node, name, "auto", "", methods, node.lineno)
+
+    targets = []
+    for statement in tree.body:
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            targets.extend(function_targets(statement, statement.name))
+        elif isinstance(statement, ast.ClassDef):
+            for method in statement.body:
+                if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    targets.extend(function_targets(method, statement.name + "." + method.name, statement))
+    return sorted(targets, key=lambda item: item["line"])

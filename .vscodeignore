@@ -5,6 +5,7 @@ node_modules/**
 src/**
 runners/*.ts
 tests/**
+test/**
 esbuild.js
 tsconfig.json
 **/__pycache__/**

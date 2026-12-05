@@ -1,0 +1,218 @@
+import { execFile } from "node:child_process";
+import path from "node:path";
+import * as vscode from "vscode";
+import { resolvePython } from "./pythonEnvironment";
+
+interface Definition {
+  name: string;
+  line: number;
+  definitionLine: number;
+}
+
+export interface RequestTarget extends Definition {
+  kind: "request";
+  framework: "auto" | "asgi" | "django";
+  path: string;
+  methods: string[];
+}
+
+export type TraceTarget = RequestTarget | (Definition & { kind: "test" });
+type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+type Scalar = string | number | boolean;
+export interface RequestPayload {
+  method: string;
+  path: string;
+  pathParams: Record<string, Scalar>;
+  query: string;
+  headers: Record<string, string>;
+  body?: Json;
+}
+
+const SECRET_NAME = /KEY|SECRET|TOKEN|PASSWORD|AUTH|COOKIE/i;
+const methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "TRACE"];
+
+export function registerCodeLens(context: vscode.ExtensionContext): vscode.Disposable {
+  const cache = new WeakMap<vscode.TextDocument, { version: number; targets: Promise<TraceTarget[]> }>();
+
+  async function parse(document: vscode.TextDocument): Promise<TraceTarget[]> {
+    const source = document.getText();
+    if (source.length > 1_000_000) {
+      return [];
+    }
+    const root = vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath ?? path.dirname(document.uri.fsPath);
+    const python = await resolvePython(document.uri, root);
+    return new Promise((resolve, reject) => {
+      const child = execFile(python.executable, [
+        ...(python.args ?? []), "-B", context.asAbsolutePath("runners/api_trace.py"), "--discover",
+      ], {
+        cwd: root, encoding: "utf8", timeout: 4000, maxBuffer: 1024 * 1024,
+        env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1" },
+      }, (error, stdout) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        try {
+          resolve(JSON.parse(stdout) as TraceTarget[]);
+        } catch (error) {
+          reject(error);
+        }
+      });
+      child.stdin?.on("error", () => undefined);
+      child.stdin?.end(source, "utf8");
+    });
+  }
+
+  return vscode.languages.registerCodeLensProvider({ language: "python", scheme: "file" }, {
+    async provideCodeLenses(document, token) {
+      if (!vscode.workspace.isTrusted || token.isCancellationRequested) {
+        return [];
+      }
+      const version = document.version;
+      let entry = cache.get(document);
+      if (entry?.version !== version) {
+        entry = { version, targets: parse(document) };
+        cache.set(document, entry);
+      }
+      try {
+        const targets = await entry.targets;
+        if (token.isCancellationRequested || document.version !== version) {
+          return [];
+        }
+        return targets.filter((target) => target.line > 0 && target.line <= document.lineCount).map((target) =>
+          new vscode.CodeLens(document.lineAt(target.line - 1).range, {
+            title: target.kind === "request" ? "Trace Request" : "Trace Test",
+            command: "inlinetrace.tracePythonTarget",
+            arguments: [document.uri, version, target],
+          }));
+      } catch {
+        if (cache.get(document) === entry) {
+          cache.delete(document);
+        }
+        return [];
+      }
+    },
+  });
+}
+
+function withoutSecrets(value: Json): Json {
+  if (Array.isArray(value)) {
+    return value.map(withoutSecrets);
+  }
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(Object.entries(value).filter(([key]) => !SECRET_NAME.test(key))
+      .map(([key, item]) => [key, withoutSecrets(item)]));
+  }
+  return value;
+}
+
+function remember(payload: RequestPayload, target: RequestTarget): RequestPayload {
+  const query = new URLSearchParams(payload.query);
+  for (const key of Array.from(query.keys())) {
+    if (SECRET_NAME.test(key)) {
+      query.delete(key);
+    }
+  }
+  return {
+    ...payload,
+    path: SECRET_NAME.test(target.path) ? "" : payload.path,
+    pathParams: withoutSecrets(payload.pathParams) as RequestPayload["pathParams"],
+    headers: withoutSecrets(payload.headers) as RequestPayload["headers"],
+    query: query.toString(),
+    body: payload.body === undefined ? undefined : withoutSecrets(payload.body),
+  };
+}
+
+function parseJson(text: string): Json {
+  return JSON.parse(text) as Json;
+}
+
+function objectError(text: string, valid: (value: Json) => boolean, message: string): string | undefined {
+  try {
+    const value = parseJson(text || "{}");
+    if (typeof value !== "object" || value === null || Array.isArray(value) || !Object.values(value).every(valid)) {
+      return message;
+    }
+    return undefined;
+  } catch {
+    return "Enter a valid JSON object.";
+  }
+}
+
+export async function promptRequest(
+  state: vscode.Memento, file: vscode.Uri, target: RequestTarget,
+): Promise<RequestPayload | undefined> {
+  const key = `inlinetrace.request.${JSON.stringify([file.toString(), target.name, target.path, target.methods])}`;
+  const request = state.get<RequestPayload>(key) ?? {
+    method: target.methods[0] ?? "GET", path: "", pathParams: {}, headers: {}, query: "",
+  };
+  const payload = { ...request };
+  type Action = "send" | "method" | "path" | "pathParams" | "query" | "headers" | "body";
+  for (;;) {
+    const choices: (vscode.QuickPickItem & { action: Action })[] = [
+      { label: "Send request", action: "send", description: `${payload.method} ${payload.path || target.path || "registered route"}` },
+      { label: "Method", action: "method", description: payload.method },
+      { label: "Path override", action: "path", description: payload.path || "Use registered route" },
+      { label: "Path parameters", action: "pathParams", description: Object.keys(payload.pathParams).join(", ") },
+      { label: "Query string", action: "query", description: payload.query ? "Set" : undefined },
+      { label: "Headers", action: "headers", description: Object.keys(payload.headers).join(", ") },
+      { label: "JSON body", action: "body", description: payload.body !== undefined ? "Set" : undefined },
+    ];
+    const choice = await vscode.window.showQuickPick(choices, {
+      title: `Trace Request · ${target.name}`, placeHolder: "Send the request or edit its inputs",
+    });
+    if (!choice) {
+      return undefined;
+    }
+    const action = choice.action;
+    if (action === "send") {
+      await state.update(key, remember(payload, target));
+      return payload;
+    }
+    if (action === "method") {
+      const selected = await vscode.window.showQuickPick([...new Set([...target.methods, ...methods])], { title: "HTTP method" });
+      if (selected) {
+        payload.method = selected;
+      }
+      continue;
+    }
+    const value = payload[action];
+    const initial = action === "path" || action === "query" ? value as string
+      : value === undefined ? "" : JSON.stringify(value);
+    const input = await vscode.window.showInputBox({
+      title: choice.label,
+      value: initial,
+      placeHolder: action === "pathParams" ? '{"item_id":42}' : action === "query" ? "limit=10&sort=name"
+        : action === "headers" ? '{"X-Request-ID":"local-trace"}' : undefined,
+      validateInput(text) {
+        switch (action) {
+          case "path":
+            return !text || /^\/(?!\/)[^?#\\\s]*$/.test(text) ? undefined : "Enter a local path without a query string or fragment.";
+          case "headers":
+            return objectError(text, (item) => typeof item === "string" && !/[\r\n]/.test(item), "Enter header names and string values.");
+          case "pathParams":
+            return objectError(text, (item) => ["string", "number", "boolean"].includes(typeof item), "Enter path parameters as strings, numbers, or booleans.");
+          case "body":
+            if (text.trim()) {
+              try {
+                parseJson(text);
+              } catch {
+                return "Enter valid JSON or leave the body empty.";
+              }
+            }
+        }
+        return undefined;
+      },
+    });
+    if (input === undefined) {
+      continue;
+    }
+    switch (action) {
+      case "path": payload.path = input; break;
+      case "query": payload.query = input.replace(/^\?/, ""); break;
+      case "headers": payload.headers = parseJson(input || "{}") as RequestPayload["headers"]; break;
+      case "pathParams": payload.pathParams = parseJson(input || "{}") as RequestPayload["pathParams"]; break;
+      case "body": payload.body = input.trim() ? parseJson(input) : undefined; break;
+    }
+  }
+}

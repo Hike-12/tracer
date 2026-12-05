@@ -17,6 +17,7 @@ export function runTrace(
   includeLibraries: boolean,
   signal: AbortSignal,
   onSnapshot: (snapshot: TraceSnapshot) => void,
+  input?: string,
 ): Promise<TraceSnapshot["outcome"] | "cancelled"> {
   if (signal.aborted) {
     return Promise.resolve("cancelled");
@@ -27,7 +28,7 @@ export function runTrace(
   ], {
     cwd: root,
     windowsHide: true,
-    stdio: ["ignore", "pipe", "ignore"],
+    stdio: ["pipe", "pipe", "ignore"],
     env: {
       ...process.env,
       INLINETRACE_PREFIX: prefix,
@@ -36,6 +37,10 @@ export function runTrace(
       NODE_DISABLE_COMPILE_CACHE: "1",
     },
   });
+  child.stdin.on("error", () => {
+    // An interpreter can exit before it reads the request.
+  });
+  child.stdin.end(input, "utf8");
 
   return new Promise((resolve, reject) => {
     const reader = createInterface({ input: child.stdout });

@@ -20,8 +20,12 @@
     "commands": [
       { "command": "inlinetrace.runFile", "title": "InlineTrace: Run Active File" },
       { "command": "inlinetrace.clear", "title": "InlineTrace: Clear Traces" },
+      { "command": "inlinetrace.tracePythonTarget", "title": "InlineTrace: Trace Python Route or Test" },
       { "command": "inlinetrace.toggle", "title": "InlineTrace: Toggle" }
     ],
+    "menus": {
+      "commandPalette": [{ "command": "inlinetrace.tracePythonTarget", "when": "false" }]
+    },
     "keybindings": [
       {
         "command": "inlinetrace.runFile",
@@ -51,6 +55,25 @@
           "default": false,
           "description": "Include Python standard library and installed package code in traces."
         },
+        "inlinetrace.pythonApp": {
+          "type": "string",
+          "scope": "resource",
+          "default": "",
+          "description": "Override discovery of the FastAPI, Starlette, or Flask app. Use module:app or module:create_app()."
+        },
+        "inlinetrace.pythonTargetTimeoutMs": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 120000,
+          "default": 15000,
+          "description": "Maximum time for a Python request or test trace, including application startup or test collection."
+        },
+        "inlinetrace.djangoSettingsModule": {
+          "type": "string",
+          "scope": "resource",
+          "default": "",
+          "description": "Override the Django settings module, for example project.settings."
+        },
         "inlinetrace.nodePath": {
           "type": "string",
           "default": "node",
@@ -62,6 +85,7 @@
   "scripts": {
     "build": "tsc --noEmit && node esbuild.js",
     "test": "npm run build && node --test tests/runners.test.cjs",
+    "test:api": "npm run build && node --test test/api.test.cjs",
     "vscode:prepublish": "npm run build"
   },
   "devDependencies": {

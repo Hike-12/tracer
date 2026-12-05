@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { FileTrace, LineTrace, normalizedFilePath, TraceStore } from "./traceStore";
+import { FileTrace, LineTrace, normalizedFilePath, summarizeResult, TraceStore } from "./traceStore";
 
 const MAX_GHOST_LENGTH = 120;
 const summarize = (line: LineTrace): string => {
@@ -52,16 +52,25 @@ export function createDecorations(store: TraceStore, selector: vscode.DocumentSe
     }
   }
 
-  function hover(trace: FileTrace, file: string, lineNumber: number): vscode.Hover | undefined {
-    const line = trace.lines[lineNumber];
+  function hover(trace: FileTrace | undefined, file: string, lineNumber: number): vscode.Hover | undefined {
+    const line = trace?.lines[lineNumber];
     const key = normalizedFilePath(file);
-    const calls = trace.calls.filter((call) =>
+    const calls = trace?.calls.filter((call) =>
       (call.calleeLine === lineNumber && normalizedFilePath(call.calleeFile) === key) ||
-      (call.callerLine === lineNumber && normalizedFilePath(call.callerFile) === key));
-    if (!line && !calls.length) {
+      (call.callerLine === lineNumber && normalizedFilePath(call.callerFile) === key)) ?? [];
+    const result = store.result?.line === lineNumber && normalizedFilePath(store.result.file) === key ? store.result : undefined;
+    if (!line && !calls.length && !result) {
       return undefined;
     }
     const content = new vscode.MarkdownString();
+    if (result) {
+      content.appendText(summarizeResult(result));
+      if (result.kind === "request" && result.bodyPreview) {
+        content.appendMarkdown("\n\n");
+        content.appendCodeblock(result.bodyPreview, "text");
+      }
+      content.appendMarkdown("\n\n");
+    }
     if (line) {
       content.appendText(`${line.count} execution${line.count === 1 ? "" : "s"} · ${line.elapsedMs.toFixed(3)} ms`);
       if (line.exception) {
@@ -97,7 +106,7 @@ export function createDecorations(store: TraceStore, selector: vscode.DocumentSe
     provideHover(document, position) {
       const file = document.uri.fsPath;
       const trace = store.get(file);
-      return trace && hover(trace, file, position.line + 1);
+      return hover(trace, file, position.line + 1);
     },
   });
   return { refresh, disposables: [ghost, error, provider] };

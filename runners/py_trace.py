@@ -15,13 +15,17 @@ import time
 from functools import lru_cache
 
 
-SECRET_NAME = re.compile(r"KEY|SECRET|TOKEN|PASSWORD|AUTH", re.IGNORECASE)
+SECRET_NAME = re.compile(r"KEY|SECRET|TOKEN|PASSWORD|AUTH|COOKIE", re.IGNORECASE)
 SECRET_TEXT = re.compile(
-    r"""(?i)((?:\b[\w-]*(?:key|secret|token|password|auth)[\w-]*["']?)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)"""
+    r"""(?i)((?:\b[\w-]*(?:key|secret|token|password|auth|cookie)[\w-]*["']?)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)"""
 )
 MAX_LINES = 2000
 MAX_VALUES = 12
 MAX_CALLS = 300
+
+
+class TraceError(Exception):
+    """An actionable runner error that can be shown in the editor."""
 
 
 def truncate(text, limit):
@@ -43,18 +47,21 @@ def suspension_offsets(code):
 
 
 class Trace:
-    def __init__(self, roots, include_libraries, prefix, output):
+    def __init__(self, roots, include_libraries, prefix, output, runner_file):
         self.roots = [os.path.normcase(os.path.realpath(root)).rstrip(os.sep) + os.sep for root in roots]
         self.system = tuple(os.path.normcase(os.path.realpath(root)).rstrip(os.sep) + os.sep
                             for root in {sys.prefix, sys.base_prefix} if root)
         self.include_libraries = include_libraries
-        self.runner = os.path.normcase(os.path.realpath(__file__))
+        self.runner_files = {os.path.normcase(os.path.realpath(file)) for file in (__file__, runner_file)}
         self.prefix = prefix
         self.output = output
         self.files = {}
         self.line_count = 0
         self.frames = {}
         self.db = threading.local()
+        self.query_count = 0
+        self.result = None
+        self.error = None
         self.secrets = set()
         self.last_publish = 0.0
         self.lock = threading.RLock()
@@ -65,7 +72,7 @@ class Trace:
             return None
         file = os.path.realpath(filename)
         key = os.path.normcase(file)
-        if key == self.runner:
+        if key in self.runner_files:
             return None
         project = any(key.startswith(root) for root in self.roots)
         library = (key.startswith(self.system) or
@@ -170,7 +177,12 @@ class Trace:
             if outcome == "running" and now - self.last_publish < 0.15:
                 return
             self.last_publish = now
-            payload = json.dumps({"files": self.files, "outcome": outcome}, ensure_ascii=True, separators=(",", ":"))
+            snapshot = {"files": self.files, "outcome": outcome}
+            if self.result is not None:
+                snapshot["result"] = self.result
+            if self.error is not None:
+                snapshot["error"] = self.error
+            payload = json.dumps(snapshot, ensure_ascii=True, separators=(",", ":"))
             self.output.write(self.prefix + payload + "\n")
             self.output.flush()
 
@@ -287,23 +299,23 @@ class Trace:
             stack.append((time.perf_counter(), self.location(frame), frame))
         elif stack and stack[-1][2] is frame:
             started, location, _ = stack.pop()
-            if location and not stack:
+            if not stack:
                 elapsed = (time.perf_counter() - started) * 1000
                 with self.lock:
-                    row = self.row(*location)
+                    self.query_count += 1
+                    row = self.row(*location) if location else None
                     if row is not None:
                         db = row.setdefault("db", {"count": 0, "elapsedMs": 0.0})
                         db["count"] += 1
                         db["elapsedMs"] += elapsed
 
 
-def main():
-    file, roots, timeout_ms, include_libraries = sys.argv[1:]
+def run_traced(file, roots, timeout_ms, include_libraries, operation, runner_file=__file__):
     file = os.path.abspath(file)
     seconds = max(0.001, int(timeout_ms) / 1000)
     prefix = os.environ.pop("INLINETRACE_PREFIX", "inlinetrace ")
     output, sys.stdout = sys.stdout, sys.stderr
-    trace = Trace(json.loads(roots), include_libraries == "1", prefix, output)
+    trace = Trace(json.loads(roots), include_libraries == "1", prefix, output, runner_file)
     sys.dont_write_bytecode = True
     sys.argv = [file]
     sys.path[0] = os.path.dirname(file)
@@ -343,14 +355,20 @@ def main():
         threading.setprofile(trace.profile)
         sys.settrace(trace.trace)
         sys.setprofile(trace.profile)
-        runpy.run_path(file, run_name="__main__")
+        if operation(trace, file) is False:
+            outcome = "error"
     except SystemExit as error:
         outcome = "completed" if error.code in (None, 0) else "error"
+    except TraceError as error:
+        trace.error = truncate(trace.scrub(str(error)), 500)
+        outcome = "error"
     except BaseException as error:
         outcome = "error"
         sys.settrace(None)
         sys.setprofile(None)
         with trace.lock:
+            if runner_file != __file__:
+                trace.error = truncate(trace.scrub("{}: {}".format(type(error).__name__, error)), 500)
             if isinstance(error, SyntaxError) and error.filename and error.lineno:
                 trace.exception(os.path.realpath(error.filename), error.lineno, error)
             else:
@@ -366,6 +384,10 @@ def main():
         threading.settrace(None)
         threading.setprofile(None)
     return 0 if outcome == "completed" else 1
+
+
+def main():
+    return run_traced(*sys.argv[1:], lambda _, file: runpy.run_path(file, run_name="__main__"))
 
 
 if __name__ == "__main__":
