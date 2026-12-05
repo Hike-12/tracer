@@ -22,6 +22,11 @@ SECRET_TEXT = re.compile(
 MAX_LINES = 2000
 MAX_VALUES = 12
 MAX_CALLS = 300
+SQL_LITERALS = re.compile(
+    r"""--[^\r\n]*|/\*[\s\S]*?(?:\*/|$)|\$(?P<tag>\w*)\$[\s\S]*?(?:\$(?P=tag)\$|$)|"""
+    r"""'(?:''|\\[\s\S]|[^'\\])*(?:'|$)|"(?:""|\\[\s\S]|[^"\\])*(?:"|$)|"""
+    r"""`[^`]*(?:`|$)|\[[^\]]*(?:\]|$)|(?<![\w$])(?:0[xX][\da-fA-F]+|\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)(?![\w$])"""
+)
 
 
 class TraceError(Exception):
@@ -46,6 +51,12 @@ def suspension_offsets(code):
     return offsets
 
 
+@lru_cache(maxsize=2048)
+def return_offsets(code):
+    return {instruction.offset for instruction in dis.get_instructions(code)
+            if instruction.opname in {"RETURN_VALUE", "RETURN_CONST"}}
+
+
 class Trace:
     def __init__(self, roots, include_libraries, prefix, output, runner_file):
         self.roots = [os.path.normcase(os.path.realpath(root)).rstrip(os.sep) + os.sep for root in roots]
@@ -60,6 +71,11 @@ class Trace:
         self.frames = {}
         self.db = threading.local()
         self.query_count = 0
+        self.query_duration = 0.0
+        self.queries = []
+        self.started = time.perf_counter()
+        self.hop_id = 0
+        self.failure = None
         self.result = None
         self.error = None
         self.secrets = set()
@@ -165,7 +181,7 @@ class Trace:
         while frame:
             file = self.file_for(frame.f_code.co_filename)
             if file and (frame.f_lineno > 0):
-                return file, frame.f_lineno
+                return frame, file
             frame = frame.f_back
         return None
 
@@ -177,11 +193,15 @@ class Trace:
             if outcome == "running" and now - self.last_publish < 0.15:
                 return
             self.last_publish = now
-            snapshot = {"files": self.files, "outcome": outcome}
+            snapshot = {"files": self.files, "outcome": outcome, "sql": self.queries,
+                        "queryCount": self.query_count, "queryDurationMs": self.query_duration,
+                        "durationMs": (now - self.started) * 1000}
             if self.result is not None:
                 snapshot["result"] = self.result
             if self.error is not None:
                 snapshot["error"] = self.error
+            if self.failure is not None and (outcome == "error" or (self.result or {}).get("status", 0) >= 500):
+                snapshot["failure"] = self.failure
             payload = json.dumps(snapshot, ensure_ascii=True, separators=(",", ":"))
             self.output.write(self.prefix + payload + "\n")
             self.output.flush()
@@ -213,13 +233,16 @@ class Trace:
         if frame.f_code.co_name == "<module>":
             return
         file, line = state["file"], max(frame.f_code.co_firstlineno, 1)
-        caller_file, caller_line = state["caller"] or (file, line)
+        caller_file, caller_line, caller_func, caller_definition = state["caller"] or (file, line, frame.f_code.co_name, line)
         calls = self.file(file)["calls"]
-        hop = {"callerFile": caller_file, "callerLine": caller_line, "calleeFile": file,
+        hop = {"id": state["id"], "callerFile": caller_file, "callerLine": caller_line, "calleeFile": file,
+               "callerFunc": caller_func, "callerDefinitionLine": caller_definition,
                "calleeLine": line, "funcName": frame.f_code.co_name, "argsSummary": state["args"],
-               "durationMs": state["duration"]}
+               "durationMs": state["duration"], "locals": state["values"]}
         if not unwinding:
             hop["returnSummary"] = self.value("", value)
+        elif state.get("failure"):
+            hop["failure"] = state["failure"]
         for target in (calls,) if caller_file == file else (calls, self.file(caller_file)["calls"]):
             target.append(hop)
             if len(target) > MAX_CALLS:
@@ -233,6 +256,31 @@ class Trace:
             except Exception:
                 message = "<unavailable>"
             row["exception"] = {"type": type(error).__name__, "message": truncate(self.scrub(message), 500), "line": line}
+
+    def capture_failure(self, frame, file, line, error, traceback):
+        self.exception(file, line, error)
+        stack = []
+        last_project = (frame, file, line)
+        while traceback is not None:
+            called = traceback.tb_frame
+            filename = called.f_code.co_filename
+            stack.append({"file": filename, "line": traceback.tb_lineno, "func": called.f_code.co_name})
+            source = self.file_for(filename)
+            if source:
+                last_project = (called, source, traceback.tb_lineno)
+            traceback = traceback.tb_next
+        failed, source, source_line = last_project
+        if not stack:
+            stack.append({"file": file, "line": line, "func": frame.f_code.co_name})
+        try:
+            message = str(error)
+        except Exception:
+            message = "<unavailable>"
+        failure = {"file": source, "line": source_line, "func": failed.f_code.co_name,
+                   "type": type(error).__name__, "message": truncate(self.scrub(message), 1500),
+                   "stack": stack, "locals": self.locals(failed)}
+        self.failure = failure
+        return failure
 
     def trace(self, frame, event, arg):
         if event == "call":
@@ -248,8 +296,14 @@ class Trace:
                     # Holding suspended frames prevents their ids from being reused.
                     if len(self.frames) >= 2048:
                         return None
-                    state = {"file": file, "frame": frame, "line": None, "values": {},
-                             "caller": self.location(frame.f_back), "args": self.locals(frame, arguments=True),
+                    self.hop_id += 1
+                    location = self.location(frame.f_back)
+                    caller = None
+                    if location:
+                        at, caller_file = location
+                        caller = caller_file, at.f_lineno, at.f_code.co_name, max(at.f_code.co_firstlineno, 1)
+                    state = {"id": self.hop_id, "file": file, "frame": frame, "line": None, "values": {},
+                             "caller": caller, "args": self.locals(frame, arguments=True),
                              "duration": 0.0, "exc": False}
                     self.frames[frame_id] = state
                 state["active_at"] = now
@@ -260,7 +314,7 @@ class Trace:
                 self.finish_line(state, frame, now)
                 state.update(line=frame.f_lineno, line_at=time.perf_counter(), exc=False)
             elif event == "exception" and not isinstance(arg[1], (StopIteration, StopAsyncIteration, GeneratorExit)):
-                self.exception(state["file"], frame.f_lineno, arg[1])
+                state["failure"] = self.capture_failure(frame, state["file"], frame.f_lineno, arg[1], arg[2])
                 state["exc"] = True
             elif event == "return":
                 self.finish_line(state, frame, now)
@@ -269,7 +323,8 @@ class Trace:
                 suspended = suspendable and not state["exc"] and frame.f_lasti in suspension_offsets(frame.f_code)
                 if not suspended:
                     self.frames.pop(frame_id, None)
-                    self.add_hop(frame, state, arg, state["exc"])
+                    unwinding = bool(state.get("failure")) and frame.f_lasti not in return_offsets(frame.f_code)
+                    self.add_hop(frame, state, arg, unwinding)
             self.publish()
             return self.trace
 
@@ -280,6 +335,8 @@ class Trace:
             if not isinstance(getattr(arg, "__self__", None), (sqlite3.Cursor, sqlite3.Connection)):
                 return
             entering = event == "c_call"
+            driver = "SQLite"
+            statement = getattr(self.db, "statement", None)
         elif event in {"call", "return"}:
             module = frame.f_globals.get("__name__", "")
             name = frame.f_code.co_name
@@ -290,24 +347,89 @@ class Trace:
             if not (django or sqlalchemy):
                 return
             entering = event == "call"
+            driver = "Django" if django else "SQLAlchemy"
+            statement = frame.f_locals.get("sql" if django else "statement")
         else:
             return
         stack = getattr(self.db, "stack", None)
         if stack is None:
             stack = self.db.stack = []
         if entering:
-            stack.append((time.perf_counter(), self.location(frame), frame))
+            stack.append((time.perf_counter(), self.location(frame), frame, driver, statement))
         elif stack and stack[-1][2] is frame:
-            started, location, _ = stack.pop()
+            started, location, _, driver, statement = stack.pop()
             if not stack:
                 elapsed = (time.perf_counter() - started) * 1000
                 with self.lock:
                     self.query_count += 1
-                    row = self.row(*location) if location else None
+                    self.query_duration += elapsed
+                    if location:
+                        at, file = location
+                        row = self.row(file, at.f_lineno)
+                        state = self.frames.get(id(at))
+                        query = {"id": self.query_count, "file": file, "line": at.f_lineno,
+                                 "func": at.f_code.co_name, "driver": driver, "elapsedMs": elapsed}
+                        if state:
+                            query["hopId"] = state["id"]
+                        if type(statement) is str:
+                            shape = SQL_LITERALS.sub("?", statement[:8192])
+                            query["statement"] = truncate(self.scrub(" ".join(shape.split())), 500)
+                        self.queries.append(query)
+                        if len(self.queries) > 300:
+                            self.queries.pop(0)
+                    else:
+                        row = None
                     if row is not None:
                         db = row.setdefault("db", {"count": 0, "elapsedMs": 0.0})
                         db["count"] += 1
                         db["elapsedMs"] += elapsed
+
+
+def wrap_sqlite(trace):
+    connect = sqlite3.connect
+
+    def timed(execute, sql, *args):
+        previous = getattr(trace.db, "statement", None)
+        trace.db.statement = sql
+        try:
+            return execute(sql, *args)
+        finally:
+            trace.db.statement = previous
+
+    class Cursor(sqlite3.Cursor):
+        def execute(self, sql, parameters=(), /):
+            return timed(super().execute, sql, parameters)
+
+        def executemany(self, sql, parameters, /):
+            return timed(super().executemany, sql, parameters)
+
+        def executescript(self, sql, /):
+            return timed(super().executescript, sql)
+
+    class Connection(sqlite3.Connection):
+        def cursor(self, factory=Cursor):
+            return super().cursor(factory)
+
+        def execute(self, sql, parameters=(), /):
+            return timed(super().execute, sql, parameters)
+
+        def executemany(self, sql, parameters, /):
+            return timed(super().executemany, sql, parameters)
+
+        def executescript(self, sql, /):
+            return timed(super().executescript, sql)
+
+    def traced_connect(*args, **kwargs):
+        if len(args) < 6:
+            kwargs.setdefault("factory", Connection)
+        return connect(*args, **kwargs)
+
+    sqlite3.connect = sqlite3.dbapi2.connect = traced_connect
+
+    def restore():
+        sqlite3.connect = sqlite3.dbapi2.connect = connect
+
+    return restore
 
 
 def run_traced(file, roots, timeout_ms, include_libraries, operation, runner_file=__file__):
@@ -341,8 +463,10 @@ def run_traced(file, roots, timeout_ms, include_libraries, operation, runner_fil
         timer.start()
 
     outcome = "completed"
+    restore_sqlite = wrap_sqlite(trace)
 
     def finish():
+        restore_sqlite()
         trace.publish(outcome)
         if timer is not None:
             timer.cancel()
@@ -370,14 +494,23 @@ def run_traced(file, roots, timeout_ms, include_libraries, operation, runner_fil
             if runner_file != __file__:
                 trace.error = truncate(trace.scrub("{}: {}".format(type(error).__name__, error)), 500)
             if isinstance(error, SyntaxError) and error.filename and error.lineno:
-                trace.exception(os.path.realpath(error.filename), error.lineno, error)
+                filename = os.path.realpath(error.filename)
+                trace.exception(filename, error.lineno, error)
+                trace.failure = {"file": filename, "line": error.lineno, "type": type(error).__name__,
+                                 "message": truncate(trace.scrub(error.msg), 1500),
+                                 "stack": [{"file": filename, "line": error.lineno}]}
             else:
                 traceback = error.__traceback__
+                first_project = None
                 while traceback:
                     filename = trace.file_for(traceback.tb_frame.f_code.co_filename)
                     if filename:
-                        trace.exception(filename, traceback.tb_lineno, error)
+                        first_project = (traceback, filename)
+                        break
                     traceback = traceback.tb_next
+                if first_project:
+                    traceback, filename = first_project
+                    trace.capture_failure(traceback.tb_frame, filename, traceback.tb_lineno, error, error.__traceback__)
     finally:
         sys.settrace(None)
         sys.setprofile(None)

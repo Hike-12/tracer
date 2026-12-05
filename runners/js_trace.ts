@@ -4,24 +4,22 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { types } from "node:util";
 import ts from "typescript";
-import type { CallHop, FileTrace, LineTrace, TraceSnapshot, ValueTrace } from "../src/traceStore";
+import type { CallHop, FileTrace, LineTrace, SourceLocation, TraceFailure, TraceSnapshot, ValueTrace } from "../src/traceStore";
 
 type Bindings = [name: string, read: () => unknown][];
 type Values = Record<string, ValueTrace>;
 interface Frame {
+  id: number;
   file: string;
   definition: number;
   name: string;
   start: number;
   args: Values;
-  caller?: Location;
+  caller?: SourceLocation & { definition?: number };
   line?: { number: number; at: number; bindings: Bindings; before: Values };
   returned?: ValueTrace;
-  failed?: boolean;
-}
-interface Location {
-  file: string;
-  line: number;
+  failure?: TraceFailure;
+  locals?: Values;
 }
 
 const secretName = /KEY|SECRET|TOKEN|PASSWORD|AUTH/i;
@@ -37,10 +35,13 @@ function isInside(root: string, file: string): boolean {
 function traceRuntime(prefix: string, timeoutMs: number, projectFile: (file: string) => boolean) {
   const files: Record<string, FileTrace> = Object.create(null);
   const modules = new Set<Frame>();
+  const definitions = new Map<string, number>();
   const secrets = new Set<string>();
   const started = performance.now();
   let lastPublish = started;
   let totalLines = 0;
+  let nextId = 0;
+  let failure: TraceFailure | undefined;
   let outcome: TraceSnapshot["outcome"] = "running";
 
   function fileTrace(name: string): FileTrace {
@@ -58,7 +59,9 @@ function traceRuntime(prefix: string, timeoutMs: number, projectFile: (file: str
 
   function publish(): void {
     lastPublish = performance.now();
-    const data = Buffer.from(`\n${prefix}${JSON.stringify({ files, outcome })}\n`);
+    const data = Buffer.from(`\n${prefix}${JSON.stringify({
+      files, outcome, durationMs: lastPublish - started, failure: outcome === "error" ? failure : undefined,
+    })}\n`);
     try {
       for (let position = 0; position < data.length;) {
         position += writeSync(1, data, position, data.length - position);
@@ -167,16 +170,18 @@ function traceRuntime(prefix: string, timeoutMs: number, projectFile: (file: str
     return Object.fromEntries(available.map(([name, value]) => [name, describe(name, value)]));
   }
 
-  function stackLocations(error: Error): Location[] {
-    const locations: Location[] = [];
-    for (const entry of (error.stack ?? "").split("\n").slice(1)) {
-      const match = entry.match(/(?:\(|at |async )((?:file:\/\/\/|[A-Za-z]:[\\/]|\/).*?):(\d+):\d+\)?$/);
+  function stackLocations(error: Error, workspaceOnly = true): SourceLocation[] {
+    const locations: SourceLocation[] = [];
+    const entries = typeof error.stack === "string" ? error.stack.split("\n").slice(1) : [];
+    for (const entry of entries) {
+      const match = entry.match(/(?:\(|at |async )((?:file:\/\/\/|[A-Za-z]:[\\/]|\/|node:).*?):(\d+):\d+\)?$/);
       if (!match) {
         continue;
       }
       const file = match[1].startsWith("file:") ? fileURLToPath(match[1]) : match[1];
-      if (projectFile(file)) {
-        locations.push({ file, line: Number(match[2]) });
+      if (!workspaceOnly || projectFile(file)) {
+        const func = entry.trim().match(/^at (?:async )?(.+?) \(/)?.[1]?.split(".").at(-1);
+        locations.push({ file, line: Number(match[2]), func });
       }
     }
     return locations;
@@ -192,7 +197,8 @@ function traceRuntime(prefix: string, timeoutMs: number, projectFile: (file: str
     if (!target) {
       return;
     }
-    const updated = Object.entries(values(line.bindings)).filter(([name, value]) =>
+    frame.locals = values(line.bindings);
+    const updated = Object.entries(frame.locals).filter(([name, value]) =>
       !Object.hasOwn(line.before, name) || line.before[name].preview !== value.preview);
     target.values = Object.fromEntries(updated.slice(0, 12));
     target.count++;
@@ -211,21 +217,32 @@ function traceRuntime(prefix: string, timeoutMs: number, projectFile: (file: str
     }
   }
 
-  function recordException(file: string, line: number, thrown: unknown): void {
+  function recordException(file: string, line: number, thrown: unknown, frame?: Frame): TraceFailure {
     const target = row(file, line);
+    const error = types.isNativeError(thrown) ? thrown : undefined;
+    const message = redact(error?.message ?? describe("", thrown).summary);
+    const type = error?.name ?? "Thrown value";
     if (target) {
-      const error = types.isNativeError(thrown) ? thrown : undefined;
-      const message = error?.message ?? describe("", thrown).summary;
-      target.exception = { type: error?.name ?? "Thrown value", message: truncate(redact(message), 500), line };
+      target.exception = { type, message: truncate(message, 500), line };
     }
+    const stack = error ? stackLocations(error, false) : [];
+    const origin = stack.find((location) => projectFile(location.file)) ?? { file, line, func: frame?.name };
+    const locals = frame?.line && origin.file === frame.file && origin.line === frame.line.number
+      ? values(frame.line.bindings) : files[origin.file]?.lines[origin.line]?.values;
+    return { ...origin, type, message: truncate(message, 1500), stack: stack.length ? stack : [origin], locals };
   }
 
   function enter(file: string, definition: number, name: string, bindings: Bindings): Frame {
-    const frame: Frame = { file, definition, name, start: performance.now(), args: values(bindings) };
+    const frame: Frame = { id: ++nextId, file, definition, name, start: performance.now(), args: values(bindings) };
+    definitions.set(`${file}\0${name}`, definition);
     if (name === "<module>") {
       modules.add(frame);
     } else {
-      frame.caller = stackLocations(new Error())[1];
+      const caller = stackLocations(new Error())[1];
+      if (caller) {
+        const func = caller.func ?? "<module>";
+        frame.caller = { ...caller, func, definition: definitions.get(`${caller.file}\0${func}`) };
+      }
     }
     return frame;
   }
@@ -234,15 +251,16 @@ function traceRuntime(prefix: string, timeoutMs: number, projectFile: (file: str
     const now = performance.now();
     finishLine(frame, now);
     modules.delete(frame);
-    const { file, definition, name, caller, args, failed, returned, start } = frame;
+    const { id, file, definition, name, caller, args, returned, start, locals } = frame;
     if (name === "<module>") {
       return;
     }
     const hop: CallHop = {
-      callerFile: caller?.file ?? file, callerLine: caller?.line ?? definition,
+      id, callerFile: caller?.file ?? file, callerLine: caller?.line ?? definition,
+      callerFunc: caller?.func, callerDefinitionLine: caller?.definition,
       calleeFile: file, calleeLine: definition, funcName: name,
-      argsSummary: args, returnSummary: failed ? undefined : returned ?? describe("", undefined),
-      durationMs: now - start,
+      argsSummary: args, returnSummary: frame.failure ? undefined : returned ?? describe("", undefined),
+      durationMs: now - start, locals, failure: frame.failure,
     };
     for (const target of new Set([file, hop.callerFile])) {
       const calls = fileTrace(target).calls;
@@ -261,8 +279,13 @@ function traceRuntime(prefix: string, timeoutMs: number, projectFile: (file: str
   const timer = setTimeout(expire, timeoutMs).unref();
   process.on("uncaughtExceptionMonitor", (error) => {
     outcome = "error";
-    for (const { file, line } of stackLocations(error)) {
-      recordException(file, line, error);
+    if (types.isNativeError(error)) {
+      for (const { file, line } of stackLocations(error)) {
+        const current = recordException(file, line, error);
+        if (failure?.file !== current.file || failure.line !== current.line) {
+          failure = current;
+        }
+      }
     }
   });
   process.on("exit", (code) => {
@@ -294,12 +317,14 @@ function traceRuntime(prefix: string, timeoutMs: number, projectFile: (file: str
       return value;
     },
     thrown(frame: Frame, line: number, value: unknown) {
-      recordException(frame.file, line, value);
+      failure = recordException(frame.file, line, value, frame);
       return value;
     },
     failed(frame: Frame, value: unknown) {
-      frame.failed = true;
-      recordException(frame.file, frame.line?.number ?? frame.definition, value);
+      frame.failure = recordException(frame.file, frame.line?.number ?? frame.definition, value, frame);
+      if (failure?.file !== frame.failure.file || failure.line !== frame.failure.line) {
+        failure = frame.failure;
+      }
     },
   };
 }
@@ -457,15 +482,19 @@ function packageType(file: string): string | undefined {
 }
 
 function run(): void {
-  const [entry, rootsJson, timeout] = process.argv.slice(1);
+  const [entry, rootsJson, timeout, includeLibraries] = process.argv.slice(1);
   const roots: string[] = JSON.parse(rootsJson);
   const prefix = process.env.INLINETRACE_PREFIX ?? "inlinetrace ";
   delete process.env.INLINETRACE_PREFIX;
   process.argv.splice(2);
   const globalKey = `__inlineTrace_${process.pid}_${Math.random().toString(36).slice(2)}`;
-  const projectFile = (file: string) => supported.test(file) &&
-    !file.split(path.sep).some((part) => part === "node_modules" || part === ".git") &&
-    (path.relative(entry, file) === "" || roots.some((root) => isInside(root, file)));
+  const projectFile = (file: string) => {
+    const parts = file.split(path.sep);
+    const dependency = parts.includes("node_modules");
+    return supported.test(file) && !parts.includes(".git") && (dependency
+      ? includeLibraries === "1"
+      : path.relative(entry, file) === "" || roots.some((root) => isInside(root, file)));
+  };
   Object.defineProperty(globalThis, globalKey, { value: traceRuntime(prefix, Number(timeout), projectFile) });
 
   registerHooks({

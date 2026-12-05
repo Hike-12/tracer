@@ -78,14 +78,17 @@ test("Python redacts variable names, dictionary keys, and known secrets in error
   assert.doesNotMatch(JSON.stringify({ files, snapshots }), /sandbox-(key|password)-value/);
 });
 
-test("Python preserves snapshots before an uncaught exception", () => {
-  const { entry, outcome, status } = run("python", "crash.py");
+test("Python preserves snapshots and the exact source line of an uncaught exception", () => {
+  const { entry, outcome, status, failure } = run("python", "crash.py");
   assert.equal(status, 1);
   assert.equal(outcome, "error");
   assert.equal(entry.lines[2].values.value.summary, "42");
   assert.deepEqual(entry.lines[3].exception, {
     type: "RuntimeError", message: "intentional exception", line: 3,
   });
+  assert.equal(failure.line, 3);
+  assert(failure.stack.some((frame) => frame.file.endsWith("crash.py") && frame.line === 3));
+  assert.equal(failure.locals.value.summary, "42");
 });
 
 test("Python keeps interleaved coroutine arguments and return values together", () => {
@@ -97,13 +100,16 @@ test("Python keeps interleaved coroutine arguments and return values together", 
   ]);
 });
 
-test("Python counts SQLite calls without capturing SQL text", () => {
-  const { entry, outcome } = run("python", "sql.py");
+test("Python captures SQLite timing and redacts statement literals", () => {
+  const { entry, outcome, sql, queryCount } = run("python", "sql.py");
   assert.equal(outcome, "completed");
   for (const line of [5, 6]) {
     assert.equal(entry.lines[line].db.count, 1);
     assert(entry.lines[line].db.elapsedMs >= 0);
   }
+  assert.equal(queryCount, 2);
+  assert.deepEqual(sql.map((query) => [query.line, query.statement]), [[5, "SELECT ?, ?"], [6, "SELECT ?"]]);
+  assert.doesNotMatch(JSON.stringify(sql), /fixture-private-sql-value/);
 });
 
 test("TypeScript traces imports, typed locals, and redacted nested values from memory", () => {
@@ -126,11 +132,13 @@ test("JavaScript preserves module identity and traces CommonJS imports", () => {
   assert.equal(traces("answer.cjs").lines[1].values.answer.summary, "41");
 });
 
-test("JavaScript maps runtime errors back to the original line", () => {
-  const { entry, outcome } = run("js", "crash.js");
+test("JavaScript maps runtime errors and stack frames back to the original line", () => {
+  const { entry, outcome, failure } = run("js", "crash.js");
   assert.equal(outcome, "error");
   assert.equal(entry.lines[1].values.value.summary, "42");
   assert.equal(entry.lines[2].exception.type, "SyntaxError");
+  assert.equal(failure.line, 2);
+  assert(failure.stack.some((frame) => frame.file.endsWith("crash.js") && frame.line === 2));
 });
 
 test("both runners stop tight loops and preserve partial traces", () => {

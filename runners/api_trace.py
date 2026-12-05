@@ -279,11 +279,13 @@ def response_preview(trace, raw, content_type, encoding):
 def client_response(trace, kind, app, method, url, headers, body):
     def measure(send, read, encoding):
         queries_before = trace.query_count
+        query_time_before = trace.query_duration
         started = time.perf_counter()
         response = send()
         raw = read(response)
         return (response.status_code, raw, response.headers.get("content-type", ""), encoding(response),
-                (time.perf_counter() - started) * 1000, trace.query_count - queries_before)
+                (time.perf_counter() - started) * 1000, trace.query_count - queries_before,
+                trace.query_duration - query_time_before)
 
     if kind == "asgi":
         from starlette.testclient import TestClient
@@ -354,10 +356,13 @@ def run_request(trace, file, root, options):
     body = json.dumps(request["body"], ensure_ascii=False).encode("utf-8") if "body" in request else None
     if body is not None and not any(key.lower() == "content-type" for key in headers):
         headers["Content-Type"] = "application/json"
-    status, content, content_type, encoding, elapsed, queries = client_response(trace, kind, app, method, url, headers, body)
+    status, content, content_type, encoding, elapsed, queries, query_time = client_response(trace, kind, app, method, url, headers, body)
+    safe_path = urlsplit(url).path
+    for secret in sorted(trace.secrets, key=len, reverse=True):
+        safe_path = safe_path.replace(quote(secret, safe=""), "***")
     trace.result = {"kind": "request", "file": str(file), "line": target["line"], "method": method,
-                    "path": trace.scrub(urlsplit(url).path), "status": status, "durationMs": elapsed,
-                    "queryCount": queries,
+                    "path": trace.scrub(safe_path), "status": status, "durationMs": elapsed,
+                    "queryCount": queries, "queryDurationMs": query_time,
                     "bodyPreview": response_preview(trace, content, content_type or "", encoding)}
 
 

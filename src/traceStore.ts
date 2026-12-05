@@ -11,14 +11,49 @@ export interface IterationSample {
 }
 
 export interface CallHop {
+  id?: number;
   callerFile: string;
   callerLine: number;
+  callerFunc?: string;
+  callerDefinitionLine?: number;
   calleeFile: string;
   calleeLine: number;
   funcName: string;
   argsSummary: Record<string, ValueTrace>;
   returnSummary?: ValueTrace;
   durationMs: number;
+  locals?: Record<string, ValueTrace>;
+  failure?: TraceFailure;
+}
+
+export interface SourceLocation {
+  file: string;
+  line: number;
+  func?: string;
+}
+
+export interface TraceFailure extends SourceLocation {
+  type: string;
+  message: string;
+  stack: SourceLocation[];
+  locals?: Record<string, ValueTrace>;
+}
+
+export interface SqlQuery extends SourceLocation {
+  id: number;
+  driver: string;
+  elapsedMs: number;
+  statement?: string;
+  hopId?: number;
+}
+
+export interface TraceRun {
+  id: string;
+  file: string;
+  line: number;
+  label: string;
+  roots: string[];
+  includeLibraries: boolean;
 }
 
 export interface LineTrace {
@@ -38,7 +73,7 @@ export interface FileTrace {
 
 export type TraceResult =
   | { kind: "request"; file: string; line: number; method: string; path: string; status: number;
-    durationMs: number; queryCount: number; bodyPreview: string }
+    durationMs: number; queryCount: number; queryDurationMs?: number; bodyPreview: string }
   | { kind: "test"; file: string; line: number; name: string; exitCode: number;
     durationMs: number; passed: number; failed: number; skipped: number };
 
@@ -47,6 +82,11 @@ export interface TraceSnapshot {
   outcome: "running" | "completed" | "error" | "timeout";
   result?: TraceResult;
   error?: string;
+  durationMs?: number;
+  sql?: SqlQuery[];
+  queryCount?: number;
+  queryDurationMs?: number;
+  failure?: TraceFailure;
 }
 
 export function summarizeResult(result: TraceResult): string {
@@ -64,6 +104,8 @@ export function normalizedFilePath(file: string): string {
 export class TraceStore {
   private readonly files = new Map<string, FileTrace>();
   private latestResult?: TraceResult;
+  private summary: Omit<TraceSnapshot, "files"> = { outcome: "running" };
+  run?: TraceRun;
 
   get(file: string): FileTrace | undefined {
     return this.files.get(normalizedFilePath(file));
@@ -77,21 +119,50 @@ export class TraceStore {
     return this.latestResult;
   }
 
-  replace(snapshot: TraceSnapshot, excluded: ReadonlySet<string>): void {
+  begin(run: TraceRun): void {
     this.clear();
-    for (const [file, trace] of Object.entries(snapshot.files)) {
+    this.run = run;
+  }
+
+  inspection(): { run: TraceRun; trace: TraceSnapshot } | undefined {
+    if (this.run) {
+      return { run: this.run, trace: { ...this.summary, result: this.result, files: Object.fromEntries(this.files) } };
+    }
+    return undefined;
+  }
+
+  replace(snapshot: TraceSnapshot, excluded: ReadonlySet<string>): void {
+    this.files.clear();
+    const { files, result, sql, failure, ...summary } = snapshot;
+    this.summary = {
+      ...summary,
+      sql: sql?.filter((query) => !excluded.has(normalizedFilePath(query.file))),
+      failure: failure && !excluded.has(normalizedFilePath(failure.file)) ? failure : undefined,
+    };
+    this.latestResult = undefined;
+    for (const [file, trace] of Object.entries(files)) {
       const key = normalizedFilePath(file);
       if (!excluded.has(key)) {
         this.files.set(key, trace);
       }
     }
-    if (snapshot.result && !excluded.has(normalizedFilePath(snapshot.result.file))) {
-      this.latestResult = snapshot.result;
+    if (result && !excluded.has(normalizedFilePath(result.file))) {
+      this.latestResult = result;
     }
+  }
+
+  finish(outcome: TraceSnapshot["outcome"], elapsedMs: number, error?: string): void {
+    const durationMs = this.summary.outcome === "running" ? elapsedMs : this.summary.durationMs ?? elapsedMs;
+    this.summary = { ...this.summary, outcome, durationMs,
+      error: error ?? this.summary.error };
   }
 
   delete(file: string): boolean {
     const key = normalizedFilePath(file);
+    this.summary.sql = this.summary.sql?.filter((query) => normalizedFilePath(query.file) !== key);
+    if (this.summary.failure && normalizedFilePath(this.summary.failure.file) === key) {
+      this.summary.failure = undefined;
+    }
     if (this.latestResult && normalizedFilePath(this.latestResult.file) === key) {
       this.latestResult = undefined;
       this.files.delete(key);
@@ -103,5 +174,7 @@ export class TraceStore {
   clear(): void {
     this.files.clear();
     this.latestResult = undefined;
+    this.summary = { outcome: "running" };
+    this.run = undefined;
   }
 }
