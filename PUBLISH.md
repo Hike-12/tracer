@@ -61,4 +61,4 @@ npx ovsx publish inlinetrace-0.1.0.vsix
 
 Use the same namespace as the `publisher` field. Check the listing on Open VSX. Users can search for **InlineTrace** in Cursor or Windsurf when their extension catalog indexes it, or install the VSIX directly. [Open VSX publishing guide](https://github.com/eclipse-openvsx/openvsx/wiki/Publishing-Extensions)
 
-The included license permits installation and use of copies received with the owner's permission. Before publishing publicly, confirm that the listing shows the intended license and that you can authorize distribution through the registry. [Open VSX Publisher Agreement](https://open-vsx.org/publisher-agreement-v1.1)
+Verify that the listing shows `MIT`, the license declared in `package.json`. The VSIX includes the license and notices for bundled dependencies. [Open VSX Publisher Agreement](https://open-vsx.org/publisher-agreement-v1.1)

@@ -4,7 +4,7 @@
   "description": "See Python, JavaScript, and TypeScript runtime values beside your code.",
   "version": "0.1.0",
   "publisher": "Hike-12",
-  "license": "SEE LICENSE IN LICENSE.txt",
+  "license": "MIT",
   "icon": "media/icon.png",
   "engines": { "vscode": "^1.100.0" },
   "categories": ["Debuggers", "Other"],

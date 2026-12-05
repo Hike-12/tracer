@@ -55,3 +55,7 @@ Use **Export Trace Logs** to copy Markdown to your clipboard or save it under Do
 | `inlinetrace.djangoSettingsModule` | Empty | Sets the Django settings module, such as `orders.settings`. |
 
 See [PUBLISH.md](./PUBLISH.md) for release instructions.
+
+## License
+
+InlineTrace is available under the [MIT license](./LICENSE.txt). Bundled dependencies retain their own licenses.
