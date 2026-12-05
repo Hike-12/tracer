@@ -15,13 +15,13 @@ export function activate(context: vscode.ExtensionContext): void {
   const store = new TraceStore();
   const inspector = new InspectorPanel(context.extensionUri, store);
   const decorations = createDecorations(store, selector);
-  const status = vscode.window.createStatusBarItem("inlinetrace.status", vscode.StatusBarAlignment.Left);
-  const flowStatus = vscode.window.createStatusBarItem("inlinetrace.flow", vscode.StatusBarAlignment.Left);
+  const status = vscode.window.createStatusBarItem("inlinetrace.status", vscode.StatusBarAlignment.Left, 40);
+  const flowStatus = vscode.window.createStatusBarItem("inlinetrace.flow", vscode.StatusBarAlignment.Left, 39);
   flowStatus.name = "InlineTrace Flow Inspector";
   flowStatus.text = "$(graph)";
   flowStatus.tooltip = "Open InlineTrace Flow Inspector";
   flowStatus.command = "inlinetrace.openInspector";
-  const exportStatus = vscode.window.createStatusBarItem("inlinetrace.export", vscode.StatusBarAlignment.Left);
+  const exportStatus = vscode.window.createStatusBarItem("inlinetrace.export", vscode.StatusBarAlignment.Left, 38);
   exportStatus.name = "InlineTrace Export Trace Logs";
   exportStatus.text = "$(export)";
   exportStatus.tooltip = "Export Trace Logs";
@@ -38,7 +38,8 @@ export function activate(context: vscode.ExtensionContext): void {
 
   function refresh(): void {
     status.text = `InlineTrace: ${enabled ? (run ? "Running" : "Ready") : "Off"}`;
-    status.tooltip = enabled ? "Click to turn InlineTrace off" : "Click to turn InlineTrace on";
+    status.tooltip = enabled ? "Turn InlineTrace off" : "Turn InlineTrace on";
+    status.accessibilityInformation = { label: status.text };
     if (run || supports(vscode.window.activeTextEditor?.document)) {
       status.show();
     } else {
@@ -60,6 +61,7 @@ export function activate(context: vscode.ExtensionContext): void {
     run?.abort();
     run = undefined;
     store.clear();
+    decorations.reset();
     edited.clear();
     refresh();
   }
@@ -77,6 +79,7 @@ export function activate(context: vscode.ExtensionContext): void {
     run?.abort();
     const current = new AbortController();
     run = current;
+    decorations.reset();
     edited.clear();
     const file = document.uri.fsPath;
     const root = vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath ?? path.dirname(file);
@@ -170,8 +173,12 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       const document = await vscode.workspace.openTextDocument(uri);
-      if (!enabled || !vscode.workspace.isTrusted || document.isDirty || document.version !== version || document.languageId !== "python") {
-        void vscode.window.showInformationMessage("Enable InlineTrace in a trusted workspace, save the Python file, and select its current CodeLens.");
+      if (!enabled || !vscode.workspace.isTrusted) {
+        void vscode.window.showInformationMessage("Enable InlineTrace in a trusted workspace.");
+        return;
+      }
+      if (document.isDirty || document.version !== version || document.languageId !== "python") {
+        void vscode.window.showInformationMessage("Save the Python file and select Trace Request or Trace Test again.");
         return;
       }
       const request = target.kind === "request" ? await promptRequest(context.workspaceState, uri, target) : undefined;
@@ -201,6 +208,28 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.window.onDidChangeActiveTextEditor(refresh),
     vscode.window.onDidChangeVisibleTextEditors(refresh),
+    vscode.window.tabGroups.onDidChangeTabGroups(decorations.refresh),
+    vscode.window.tabGroups.onDidChangeTabs(({ closed }) => {
+      if (!closed.length || !store.run) {
+        return;
+      }
+      const fileTabs = (tabs: readonly vscode.Tab[]) => tabs.flatMap(({ input }) =>
+        input instanceof vscode.TabInputText ? [input.uri]
+          : input instanceof vscode.TabInputTextDiff ? [input.original, input.modified] : [],
+      ).filter((uri) => uri.scheme === "file").map((uri) => normalizedFilePath(uri.fsPath));
+      const openFiles = new Set(vscode.window.tabGroups.all.flatMap(({ tabs }) => fileTabs(tabs)));
+      for (const file of fileTabs(closed)) {
+        if (!openFiles.has(file)) {
+          decorations.hide(file);
+        }
+      }
+      decorations.refresh();
+    }),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration("inlinetrace.maxValueLength")) {
+        decorations.refresh();
+      }
+    }),
     vscode.workspace.onDidChangeTextDocument(({ document, contentChanges }) => {
       if (document.uri.scheme !== "file" || !contentChanges.length) {
         return;

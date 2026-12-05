@@ -64,7 +64,7 @@ h2 { font-size: 13px; font-weight: 650; }
 .viewport { overflow: auto; min-width: 0; min-height: 0; cursor: grab; overscroll-behavior: contain; }
 .viewport.dragging { cursor: grabbing; user-select: none; }
 #diagram { width: max-content; padding: 22px; transform-origin: top left; }
-#diagram svg { display: block; max-width: none !important; overflow: visible; }
+#diagram svg { display: block; max-width: none !important; }
 #diagram svg text { font-family: var(--vscode-editor-font-family); }
 #diagram svg rect.actor { rx: 0; ry: 0; }
 #diagram [data-et="participant"], #diagram [data-et="message"], #diagram .messageText, #diagram .arrow-area { cursor: pointer; }
@@ -78,6 +78,7 @@ h2 { font-size: 13px; font-weight: 650; }
 }
 #diagram .arrow-area { stroke: transparent; stroke-width: 18px; pointer-events: stroke; }
 .empty, .feedback { color: var(--muted); padding: 16px 20px; cursor: auto; }
+.viewport:has(#diagram[hidden]) { cursor: auto; }
 .feedback { border-top: 1px solid var(--border); font-size: 12px; padding-block: 8px; }
 .drawer { border-left: 1px solid var(--border); display: grid; grid-template-rows: auto auto minmax(0, 1fr); }
 .tabs { padding: 3px 12px; border-bottom: 1px solid var(--border); }
@@ -99,4 +100,12 @@ pre { font: 12px/1.55 var(--vscode-editor-font-family); white-space: pre-wrap; o
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; }
+}
+@media (max-width: 370px) {
+  .toolbar, .section-bar { padding-inline: 8px; }
+  .toolbar button { padding-inline: 7px; }
+  .summary { gap: 10px; }
+  .metrics { gap: 9px 12px; }
+  .metrics > div { padding-left: 9px; }
+  h1 { font-size: 18px; }
 }

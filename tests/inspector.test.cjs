@@ -10,7 +10,7 @@ const root = path.resolve(__dirname, "..");
 
 function loadInspector(vscode = {}, home) {
   const source = buildSync({
-    stdin: { contents: 'export * from "./src/exportLogs"; export * from "./src/inspectionModel";', resolveDir: root },
+    stdin: { contents: 'export * from "./src/exportLogs"; export * from "./src/inspectionModel"; export * from "./src/ghostText";', resolveDir: root },
     write: false, bundle: true, platform: "node", external: ["vscode"],
   }).outputFiles[0].text;
   const module = { exports: {} };
@@ -43,6 +43,19 @@ const fixture = {
     { file: app, line: 8, func: "submit" }, { file: repo, line: 4, func: "fetch" },
   ], locals: { SECRET: hiddenValue } },
 };
+
+test("Ghost previews fit the configured budget and preserve Unicode in split groups", () => {
+  const { ghostLimit, summarizeGhost, truncateGhost } = loadInspector();
+  assert.equal(ghostLimit(60, 1), 60);
+  assert.equal(ghostLimit(60, 2), 40);
+  assert.equal(ghostLimit(5, 2), 5);
+  const line = { count: 10, elapsedMs: 3, values: { total: { summary: "a".repeat(100) } } };
+  const preview = summarizeGhost(line, 40);
+  assert(preview.length <= 40);
+  assert.match(preview, /^\[x10\] total = /);
+  assert.match(preview, /… · 3\.00 ms$/);
+  assert.equal(truncateGhost("a👩‍💻bc", 3), "a👩‍💻…");
+});
 
 test("Inspector deduplicates call copies, filters packages, and maps the real source lines", () => {
   const { createInspection } = loadInspector();

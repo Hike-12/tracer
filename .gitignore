@@ -1,6 +1,9 @@
 node_modules/
 .npm-cache/
 dist/
-media/
+media/inspector.css
+media/inspector.js
+media/inspector.js.LEGAL.txt
+media/THIRD_PARTY_NOTICES.txt
 *.vsix
 __pycache__/

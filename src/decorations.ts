@@ -1,36 +1,29 @@
 import * as vscode from "vscode";
-import { FileTrace, LineTrace, normalizedFilePath, summarizeResult, TraceStore } from "./traceStore";
-
-const MAX_GHOST_LENGTH = 120;
-const summarize = (line: LineTrace): string => {
-  const values = Object.entries(line.values).map(([name, value]) => `${name} = ${value.summary}`);
-  const parts = [
-    line.count > 1 ? `[x${line.count}]${values.length ? " last:" : ""}` : "",
-    values.join(", "),
-    line.db ? `· ${line.db.count} SQL · ${line.db.elapsedMs.toFixed(2)} ms` : "",
-    line.elapsedMs >= 0.05 ? `· ${line.elapsedMs.toFixed(2)} ms` : "",
-  ].filter(Boolean).join(" ");
-  return parts.length > MAX_GHOST_LENGTH ? `${parts.slice(0, MAX_GHOST_LENGTH - 1)}…` : parts;
-};
+import { ghostLimit, summarizeGhost, truncateGhost } from "./ghostText";
+import { FileTrace, normalizedFilePath, summarizeResult, TraceStore } from "./traceStore";
 
 export function createDecorations(store: TraceStore, selector: vscode.DocumentSelector) {
+  const closedFiles = new Set<string>();
   const ghost = vscode.window.createTextEditorDecorationType({
-    after: { color: new vscode.ThemeColor("editorGhostText.foreground"), margin: "0 0 0 1.5em" },
+    after: { color: new vscode.ThemeColor("editorGhostText.foreground"), margin: "0 0 0 1ch" },
   });
   const error = vscode.window.createTextEditorDecorationType({
     after: {
       color: new vscode.ThemeColor("editorError.foreground"),
       backgroundColor: new vscode.ThemeColor("editorError.background"),
-      margin: "0 0 0 1em",
+      margin: "0 0 0 1ch",
     },
   });
 
   function refresh(): void {
+    const groups = vscode.window.tabGroups.all.length;
     for (const editor of vscode.window.visibleTextEditors) {
       const values: vscode.DecorationOptions[] = [];
       const errors: vscode.DecorationOptions[] = [];
-      const trace = editor.document.uri.scheme === "file" && store.get(editor.document.uri.fsPath);
+      const uri = editor.document.uri;
+      const trace = uri.scheme === "file" && !closedFiles.has(normalizedFilePath(uri.fsPath)) && store.get(uri.fsPath);
       if (trace) {
+        const limit = ghostLimit(vscode.workspace.getConfiguration("inlinetrace", uri).get("maxValueLength", 60), groups);
         for (const [lineNumber, line] of Object.entries(trace.lines)) {
           const index = Number(lineNumber) - 1;
           if (index < 0 || index >= editor.document.lineCount) {
@@ -38,12 +31,14 @@ export function createDecorations(store: TraceStore, selector: vscode.DocumentSe
           }
           const end = editor.document.lineAt(index).range.end;
           const range = new vscode.Range(end, end);
-          const contentText = summarize(line);
+          const badge = line.exception ? truncateGhost(line.exception.type, Math.min(28, limit)) : "";
+          const budget = badge ? Math.max(0, limit - badge.length - 2) : limit;
+          const contentText = summarizeGhost(line, budget);
           if (contentText) {
             values.push({ range, renderOptions: { after: { contentText } } });
           }
-          if (line.exception) {
-            errors.push({ range, renderOptions: { after: { contentText: ` ${line.exception.type} ` } } });
+          if (badge) {
+            errors.push({ range, renderOptions: { after: { contentText: ` ${badge} ` } } });
           }
         }
       }
@@ -105,9 +100,17 @@ export function createDecorations(store: TraceStore, selector: vscode.DocumentSe
   const provider = vscode.languages.registerHoverProvider(selector, {
     provideHover(document, position) {
       const file = document.uri.fsPath;
+      if (closedFiles.has(normalizedFilePath(file))) {
+        return undefined;
+      }
       const trace = store.get(file);
       return hover(trace, file, position.line + 1);
     },
   });
-  return { refresh, disposables: [ghost, error, provider] };
+  return {
+    refresh,
+    hide(file: string) { closedFiles.add(normalizedFilePath(file)); },
+    reset() { closedFiles.clear(); },
+    disposables: [ghost, error, provider],
+  };
 }

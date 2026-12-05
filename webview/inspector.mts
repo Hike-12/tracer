@@ -227,7 +227,7 @@ async function render(source: string, displayed: InspectorModel): Promise<void> 
     bindSvg(displayed);
     if (fitNext) {
       fitNext = false;
-      fitDiagram();
+      fitDiagram(.6);
     }
     if (selected !== undefined) selectHop(selected);
   } catch {
@@ -253,10 +253,10 @@ function updateZoom(factor: number, reset = false, anchor?: { x: number; y: numb
   button("zoom-reset").textContent = `${Math.round(zoom * 100)}%`;
 }
 
-function fitDiagram(): void {
+function fitDiagram(minimum = .35): void {
   const intrinsicWidth = diagram.getBoundingClientRect().width / zoom;
   if (intrinsicWidth > 0) {
-    updateZoom(Math.min(1, viewport.clientWidth / intrinsicWidth), true);
+    updateZoom(Math.max(minimum, Math.min(1, viewport.clientWidth / intrinsicWidth)), true);
   }
 }
 
@@ -270,25 +270,25 @@ function snapshot(incoming?: InspectorModel): void {
   }
   model = incoming;
   element("target").textContent = model?.target ?? "No trace yet";
-  element("status").textContent = model?.status ?? "—";
+  element("status").textContent = model?.status ?? "Not run";
   element("status").dataset.outcome = model?.outcome ?? "";
-  element("duration").textContent = model?.durationMs === undefined ? "—" : `${model.durationMs.toFixed(1)} ms`;
-  element("database").textContent = model ? `${model.queryCount} ${model.queryCount === 1 ? "query" : "queries"} · ${model.queryDurationMs.toFixed(1)} ms` : "—";
+  element("duration").textContent = model?.durationMs === undefined ? "-" : `${model.durationMs.toFixed(1)} ms`;
+  element("database").textContent = model ? `${model.queryCount} ${model.queryCount === 1 ? "query" : "queries"} · ${model.queryDurationMs.toFixed(1)} ms` : "-";
   element("hop-count").textContent = model ? String(model.hops.length) : "";
   element("sql-count").textContent = model ? String(model.sql.length) : "";
   button("copy").disabled = !model?.hops.length;
   button("export").disabled = !model;
   button("workspace").setAttribute("aria-pressed", String(!scope));
   button("packages").setAttribute("aria-pressed", String(scope));
-  notice(scope && model && !model.packageCapture ? "Package capture was off for this run. Enable inlinetrace.includeLibraries before the next run." : model?.error);
+  notice(scope && model && !model.packageCapture ? "Enable inlinetrace.includeLibraries and run again to see package calls." : model?.error);
   if (!model?.hops.length) {
     ++renderVersion;
     renderedSource = pendingSource = "";
     diagram.replaceChildren();
     diagram.hidden = true;
     empty.hidden = false;
-    empty.textContent = !model ? "Run a file, request, or test to inspect its calls."
-      : model.outcome === "running" ? "Waiting for cross-file calls…" : "No cross-file calls captured for this scope.";
+    empty.textContent = !model ? "Run a file, request, or test to see its calls here."
+      : model.outcome === "running" ? "Waiting for cross-file calls…" : "No cross-file calls in this view.";
   } else if (model.mermaid === renderedSource) {
     diagramRevision = revision;
   } else if (model.mermaid !== pendingSource) {

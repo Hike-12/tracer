@@ -20,9 +20,9 @@ export function inspectorHtml(script: string, styles: string, source: string, no
     <div class="summary">
       <div class="target"><span class="eyebrow">Flow Inspector</span><h1 id="target">No trace yet</h1></div>
       <dl class="metrics">
-        <div><dt>Status</dt><dd id="status">—</dd></div>
-        <div><dt>Duration</dt><dd id="duration">—</dd></div>
-        <div><dt>Database</dt><dd id="database">—</dd></div>
+        <div><dt>Status</dt><dd id="status">Not run</dd></div>
+        <div><dt>Duration</dt><dd id="duration">-</dd></div>
+        <div><dt>Database</dt><dd id="database">-</dd></div>
       </dl>
     </div>
     <div class="toolbar">
@@ -48,7 +48,7 @@ export function inspectorHtml(script: string, styles: string, source: string, no
         </div>
       </div>
       <div id="viewport" class="viewport" tabindex="0" aria-label="Sequence diagram. Drag empty space to pan.">
-        <p id="empty" class="empty">Run a file, request, or test to inspect its calls.</p>
+        <p id="empty" class="empty">Run a file, request, or test to see its calls here.</p>
         <div id="diagram" hidden></div>
       </div>
       <p id="feedback" class="feedback" role="status" hidden></p>
