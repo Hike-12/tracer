@@ -2,10 +2,13 @@
   "name": "inlinetrace",
   "displayName": "InlineTrace",
   "description": "See Python, JavaScript, and TypeScript runtime values beside your code.",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "publisher": "Hike-12",
+  "license": "SEE LICENSE IN LICENSE.txt",
+  "icon": "media/icon.png",
   "engines": { "vscode": "^1.100.0" },
-  "categories": ["Other"],
+  "categories": ["Debuggers", "Other"],
+  "keywords": ["runtime trace", "debugging", "python", "javascript", "typescript", "pytest", "fastapi", "flask", "django", "mermaid"],
   "repository": { "type": "git", "url": "https://github.com/Hike-12/tracer.git" },
   "main": "./dist/extension.cjs",
   "extensionKind": ["workspace"],
@@ -37,8 +40,6 @@
         "mac": "cmd+alt+t",
         "when": "editorTextFocus && (editorLangId == python || editorLangId == javascript || editorLangId == typescript)"
       },
-      { "command": "inlinetrace.openInspector", "title": "InlineTrace: Open Flow Inspector" },
-      { "command": "inlinetrace.exportLogs", "title": "InlineTrace: Export Trace Logs" },
       { "command": "inlinetrace.clear", "key": "escape", "when": "editorTextFocus && inlinetrace.hasTraces && !suggestWidgetVisible && !editorHoverVisible && !inSnippetMode" }
     ],
     "configuration": {
@@ -48,6 +49,14 @@
           "type": "boolean",
           "default": false,
           "description": "Run the saved Python, JavaScript, or TypeScript file and show its trace."
+        },
+        "inlinetrace.maxValueLength": {
+          "type": "integer",
+          "scope": "resource",
+          "minimum": 1,
+          "maximum": 240,
+          "default": 60,
+          "description": "Maximum length of an inline trace preview. Split editors use shorter previews. Hover over a line to see the full captured values."
         },
         "inlinetrace.timeoutMs": {
           "type": "integer",

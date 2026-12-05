@@ -1,5 +1,8 @@
 .gitignore
+.github/**
 .vscode/**
+PUBLISH.md
+package-lock.json
 node_modules/**
 .npm-cache/**
 src/**
@@ -10,4 +13,5 @@ test/**
 esbuild.js
 tsconfig.json
 **/__pycache__/**
+**/*.pyc
 *.vsix

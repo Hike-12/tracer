@@ -1,0 +1,57 @@
+# InlineTrace
+
+See what your Python, JavaScript, and TypeScript code did on each line. InlineTrace shows values, loop counts, timings, and exceptions beside the source. Hover over a line to expand its values.
+
+## Install
+
+Use VS Code 1.100 or newer. Open the Command Palette and choose **Extensions: Install from VSIX...**, or run this command from the folder containing the package.
+
+```sh
+code --install-extension inlinetrace-0.1.0.vsix
+```
+
+Python tracing uses the selected Python interpreter. JavaScript and TypeScript tracing require Node.js 22.15 or newer on your PATH. Set `inlinetrace.nodePath` if VS Code needs a specific Node executable.
+
+## Trace a file
+
+1. Open a saved file in a workspace you trust.
+2. Press `Ctrl+Alt+T` on Windows or Linux, or `Cmd+Alt+T` on macOS. You can also run **InlineTrace: Run Active File** from the Command Palette.
+3. Hover over a traced line to inspect its values, loop samples, or timings. Open another file reached during the run to see its trace.
+4. Press `Esc` with the editor focused to clear the run. Closing the last tab for a file clears its inline previews.
+
+For example, save and trace this Python file. The loop body shows five executions and the final total.
+
+```python
+total = 0
+for number in range(1, 6):
+    total += number
+```
+
+## Trace a request or test
+
+- Select **Trace Request** above a FastAPI, Starlette, Flask, or Django endpoint. Set the path parameters, query string, headers, and JSON body you need, then choose **Send request**. The framework's test client runs the request without a separate server.
+- Select **Trace Test** above a Pytest test to run that test and trace the functions it calls. Install the framework or test dependencies in the Python environment selected in VS Code.
+
+For `GET /orders/{order_id}`, enter `{"order_id":42}` under **Path parameters** to trace a request for order 42.
+
+Requests and tests run your code with its normal filesystem and database access. Choose a development configuration for code that writes data.
+
+## Inspect or export a run
+
+Open **InlineTrace: Open Flow Inspector** from the Command Palette or the status bar. Click a participant or arrow to jump to its source. The diagram works offline. SQL details are available for supported Python database calls.
+
+Use **Export Trace Logs** to copy Markdown to your clipboard or save it under Downloads. InlineTrace masks values for recognized secret names. Review a trace before sharing it outside your workspace.
+
+## Settings
+
+| Setting | Default | What it changes |
+| --- | --- | --- |
+| `inlinetrace.maxValueLength` | `60` | Limits inline preview length. Split editors use shorter previews. |
+| `inlinetrace.runOnSave` | `false` | Runs the saved file after each save. |
+| `inlinetrace.timeoutMs` | `5000` | Sets the time limit for a file trace. |
+| `inlinetrace.pythonTargetTimeoutMs` | `15000` | Sets the time limit for a Python request or test trace. |
+| `inlinetrace.includeLibraries` | `false` | Records library calls for the inspector's **Include Packages** filter. |
+| `inlinetrace.pythonApp` | Empty | Sets a Flask or ASGI entrypoint such as `orders.main:app`. |
+| `inlinetrace.djangoSettingsModule` | Empty | Sets the Django settings module, such as `orders.settings`. |
+
+See [PUBLISH.md](./PUBLISH.md) for release instructions.

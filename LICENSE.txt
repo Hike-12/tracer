@@ -1,0 +1,8 @@
+InlineTrace
+All rights reserved.
+
+You may install and use a copy of InlineTrace that you receive with the project
+owner's permission. Contact the project owner for any other permissions.
+
+Bundled third-party software remains subject to its own license terms. See
+media/THIRD_PARTY_NOTICES.txt in the built package.
