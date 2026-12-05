@@ -1,0 +1,73 @@
+{
+  "name": "inlinetrace",
+  "displayName": "InlineTrace",
+  "description": "See Python, JavaScript, and TypeScript runtime values beside your code.",
+  "version": "0.0.1",
+  "publisher": "Hike-12",
+  "engines": { "vscode": "^1.100.0" },
+  "categories": ["Other"],
+  "repository": { "type": "git", "url": "https://github.com/Hike-12/tracer.git" },
+  "main": "./dist/extension.cjs",
+  "extensionKind": ["workspace"],
+  "capabilities": { "untrustedWorkspaces": { "supported": false } },
+  "activationEvents": [
+    "onLanguage:python",
+    "onLanguage:javascript",
+    "onLanguage:typescript",
+    "onCommand:inlinetrace.runFile"
+  ],
+  "contributes": {
+    "commands": [
+      { "command": "inlinetrace.runFile", "title": "InlineTrace: Run Active File" },
+      { "command": "inlinetrace.clear", "title": "InlineTrace: Clear Traces" },
+      { "command": "inlinetrace.toggle", "title": "InlineTrace: Toggle" }
+    ],
+    "keybindings": [
+      {
+        "command": "inlinetrace.runFile",
+        "key": "ctrl+alt+t",
+        "mac": "cmd+alt+t",
+        "when": "editorTextFocus && (editorLangId == python || editorLangId == javascript || editorLangId == typescript)"
+      },
+      { "command": "inlinetrace.clear", "key": "escape", "when": "editorTextFocus && inlinetrace.hasTraces && !suggestWidgetVisible && !editorHoverVisible && !inSnippetMode" }
+    ],
+    "configuration": {
+      "title": "InlineTrace",
+      "properties": {
+        "inlinetrace.runOnSave": {
+          "type": "boolean",
+          "default": false,
+          "description": "Run the saved Python, JavaScript, or TypeScript file and show its trace."
+        },
+        "inlinetrace.timeoutMs": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 120000,
+          "default": 5000,
+          "description": "Maximum time a traced program may run, in milliseconds."
+        },
+        "inlinetrace.includeLibraries": {
+          "type": "boolean",
+          "default": false,
+          "description": "Include Python standard library and installed package code in traces."
+        },
+        "inlinetrace.nodePath": {
+          "type": "string",
+          "default": "node",
+          "description": "Path to Node.js 22.15 or newer for JavaScript and TypeScript traces."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc --noEmit && node esbuild.js",
+    "test": "npm run build && node --test tests/runners.test.cjs",
+    "vscode:prepublish": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/vscode": "1.100.0",
+    "esbuild": "^0.25.0",
+    "typescript": "5.9.3"
+  }
+}

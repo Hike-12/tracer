@@ -1,0 +1,11 @@
+.gitignore
+.vscode/**
+node_modules/**
+.npm-cache/**
+src/**
+runners/*.ts
+tests/**
+esbuild.js
+tsconfig.json
+**/__pycache__/**
+*.vsix
