@@ -3,6 +3,7 @@
 node_modules/**
 .npm-cache/**
 src/**
+webview/**
 runners/*.ts
 tests/**
 test/**

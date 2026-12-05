@@ -1,7 +1,10 @@
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 import { promptRequest, registerCodeLens, RequestPayload, TraceTarget } from "./codelens";
 import { createDecorations } from "./decorations";
+import { exportTraceLogs } from "./exportLogs";
+import { InspectorPanel } from "./inspectorPanel";
 import { resolvePython } from "./pythonEnvironment";
 import { runTrace } from "./runnerProcess";
 import { normalizedFilePath, summarizeResult, TraceStore } from "./traceStore";
@@ -10,8 +13,19 @@ const selector = ["python", "javascript", "typescript"].map((language) => ({ lan
 
 export function activate(context: vscode.ExtensionContext): void {
   const store = new TraceStore();
+  const inspector = new InspectorPanel(context.extensionUri, store);
   const decorations = createDecorations(store, selector);
   const status = vscode.window.createStatusBarItem("inlinetrace.status", vscode.StatusBarAlignment.Left);
+  const flowStatus = vscode.window.createStatusBarItem("inlinetrace.flow", vscode.StatusBarAlignment.Left);
+  flowStatus.name = "InlineTrace Flow Inspector";
+  flowStatus.text = "$(graph)";
+  flowStatus.tooltip = "Open InlineTrace Flow Inspector";
+  flowStatus.command = "inlinetrace.openInspector";
+  const exportStatus = vscode.window.createStatusBarItem("inlinetrace.export", vscode.StatusBarAlignment.Left);
+  exportStatus.name = "InlineTrace Export Trace Logs";
+  exportStatus.text = "$(export)";
+  exportStatus.tooltip = "Export Trace Logs";
+  exportStatus.command = "inlinetrace.exportLogs";
   status.name = "InlineTrace";
   status.command = "inlinetrace.toggle";
   let enabled = context.workspaceState.get("enabled", true);
@@ -30,8 +44,16 @@ export function activate(context: vscode.ExtensionContext): void {
     } else {
       status.hide();
     }
-    void vscode.commands.executeCommand("setContext", "inlinetrace.hasTraces", Boolean(run) || store.hasTraces);
+    if (store.run) {
+      flowStatus.show();
+      exportStatus.show();
+    } else {
+      flowStatus.hide();
+      exportStatus.hide();
+    }
+    void vscode.commands.executeCommand("setContext", "inlinetrace.hasTraces", !!store.run);
     decorations.refresh();
+    inspector.refresh();
   }
 
   function clear(): void {
@@ -55,15 +77,23 @@ export function activate(context: vscode.ExtensionContext): void {
     run?.abort();
     const current = new AbortController();
     run = current;
-    store.clear();
     edited.clear();
-    refresh();
     const file = document.uri.fsPath;
     const root = vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath ?? path.dirname(file);
     const roots = vscode.workspace.workspaceFolders?.filter((folder) => folder.uri.scheme === "file")
       .map((folder) => folder.uri.fsPath) ?? [];
     const config = vscode.workspace.getConfiguration("inlinetrace", document.uri);
     const timeoutMs = target ? config.get<number>("pythonTargetTimeoutMs", 15000) : config.get<number>("timeoutMs", 5000);
+    const includeLibraries = config.get("includeLibraries", false);
+    const workspaceRoots = [...new Set([root, ...roots])];
+    const started = performance.now();
+    const sourceLabel = target?.kind === "request" ? `${request?.method ?? "GET"} ${target.path || target.name}`
+      : target?.name ?? path.basename(file);
+    store.begin({
+      id: randomUUID(), file, line: target?.line ?? 1, roots: workspaceRoots, includeLibraries,
+      label: sourceLabel,
+    });
+    refresh();
     let runnerError: string | undefined;
     try {
       const python = document.languageId === "python" ? await resolvePython(document.uri, root) : undefined;
@@ -77,8 +107,8 @@ export function activate(context: vscode.ExtensionContext): void {
       const input = target && JSON.stringify({
         target, request, pythonApp: config.get("pythonApp", ""), djangoSettingsModule: config.get("djangoSettingsModule", ""),
       });
-      const outcome = await runTrace(command, file, root, [...new Set([root, ...roots])], timeoutMs,
-        config.get("includeLibraries", false), current.signal, (snapshot) => {
+      const outcome = await runTrace(command, file, root, workspaceRoots, timeoutMs,
+        includeLibraries, current.signal, (snapshot) => {
           if (run === current) {
             runnerError = snapshot.error;
             store.replace(snapshot, edited);
@@ -87,6 +117,9 @@ export function activate(context: vscode.ExtensionContext): void {
         }, input);
       if (run !== current) {
         return;
+      }
+      if (outcome !== "cancelled") {
+        store.finish(outcome, performance.now() - started);
       }
       if (outcome === "timeout") {
         void vscode.window.showWarningMessage(`InlineTrace stopped the run after ${timeoutMs} ms.`);
@@ -111,7 +144,9 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     } catch (error) {
       if (run === current) {
-        void vscode.window.showErrorMessage(`InlineTrace couldn't run the file. ${error instanceof Error ? error.message : String(error)}`);
+        const reason = error instanceof Error ? error.message : String(error);
+        store.finish("error", performance.now() - started, reason);
+        void vscode.window.showErrorMessage(`InlineTrace couldn't run the file. ${reason}`);
       }
     } finally {
       if (run === current) {
@@ -123,6 +158,9 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     status,
+    flowStatus,
+    exportStatus,
+    inspector,
     ...decorations.disposables,
     { dispose: () => run?.abort() },
     registerCodeLens(context),
@@ -143,6 +181,14 @@ export function activate(context: vscode.ExtensionContext): void {
       await trace(document, true, target, request);
     }),
     vscode.commands.registerCommand("inlinetrace.runFile", () => trace(vscode.window.activeTextEditor?.document, true)),
+    vscode.commands.registerCommand("inlinetrace.openInspector", () => inspector.show()),
+    vscode.commands.registerCommand("inlinetrace.exportLogs", () => {
+      const data = store.inspection();
+      if (data) {
+        return exportTraceLogs(data.run, data.trace);
+      }
+      void vscode.window.showInformationMessage("Run a file, request, or test before exporting trace logs.");
+    }),
     vscode.commands.registerCommand("inlinetrace.clear", clear),
     vscode.commands.registerCommand("inlinetrace.toggle", () => {
       enabled = !enabled;

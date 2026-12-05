@@ -14,11 +14,15 @@
     "onLanguage:python",
     "onLanguage:javascript",
     "onLanguage:typescript",
-    "onCommand:inlinetrace.runFile"
+    "onCommand:inlinetrace.runFile",
+    "onCommand:inlinetrace.openInspector",
+    "onCommand:inlinetrace.exportLogs"
   ],
   "contributes": {
     "commands": [
       { "command": "inlinetrace.runFile", "title": "InlineTrace: Run Active File" },
+      { "command": "inlinetrace.openInspector", "title": "InlineTrace: Open Flow Inspector" },
+      { "command": "inlinetrace.exportLogs", "title": "InlineTrace: Export Trace Logs" },
       { "command": "inlinetrace.clear", "title": "InlineTrace: Clear Traces" },
       { "command": "inlinetrace.tracePythonTarget", "title": "InlineTrace: Trace Python Route or Test" },
       { "command": "inlinetrace.toggle", "title": "InlineTrace: Toggle" }
@@ -33,6 +37,8 @@
         "mac": "cmd+alt+t",
         "when": "editorTextFocus && (editorLangId == python || editorLangId == javascript || editorLangId == typescript)"
       },
+      { "command": "inlinetrace.openInspector", "title": "InlineTrace: Open Flow Inspector" },
+      { "command": "inlinetrace.exportLogs", "title": "InlineTrace: Export Trace Logs" },
       { "command": "inlinetrace.clear", "key": "escape", "when": "editorTextFocus && inlinetrace.hasTraces && !suggestWidgetVisible && !editorHoverVisible && !inSnippetMode" }
     ],
     "configuration": {
@@ -53,7 +59,7 @@
         "inlinetrace.includeLibraries": {
           "type": "boolean",
           "default": false,
-          "description": "Include Python standard library and installed package code in traces."
+          "description": "Capture Python standard library and installed Python or Node package code for the Flow Inspector."
         },
         "inlinetrace.pythonApp": {
           "type": "string",
@@ -84,7 +90,7 @@
   },
   "scripts": {
     "build": "tsc --noEmit && node esbuild.js",
-    "test": "npm run build && node --test tests/runners.test.cjs",
+    "test": "npm run build && node --test tests/runners.test.cjs tests/inspector.test.cjs",
     "test:api": "npm run build && node --test test/api.test.cjs",
     "vscode:prepublish": "npm run build"
   },
@@ -92,6 +98,7 @@
     "@types/node": "^22.15.0",
     "@types/vscode": "1.100.0",
     "esbuild": "^0.25.0",
+    "mermaid": "12.4.1",
     "typescript": "5.9.3"
   }
 }

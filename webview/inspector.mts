@@ -1,0 +1,360 @@
+import mermaid from "mermaid";
+import type { InspectorModel } from "../src/inspectionModel.js";
+import type { TraceFailure, ValueTrace } from "../src/traceStore.js";
+import "./inspector.css";
+
+declare function acquireVsCodeApi(): { postMessage(message: Record<string, unknown>): void };
+const vscode = acquireVsCodeApi();
+const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const button = (id: string) => element<HTMLButtonElement>(id);
+const viewport = element("viewport");
+const diagram = element("diagram");
+const feedback = element("feedback");
+const details = element("details");
+const empty = element("empty");
+const tabs = ["hop", "sql", "exception"] as const;
+type Tab = typeof tabs[number];
+
+let model: InspectorModel | undefined;
+let scope = false;
+let revision = 0;
+let diagramRevision = 0;
+let active: Tab = "hop";
+let selected: number | undefined;
+let zoom = 1;
+let renderVersion = 0;
+let renderedSource = "";
+let pendingSource = "";
+let fitNext = true;
+
+function send(type: string, extra = {}) {
+  vscode.postMessage({ type, revision, ...extra });
+}
+
+function jump(source: string, index: number, side?: string, version = revision): void {
+  send("jump", { source, index, side, revision: version });
+}
+
+function notice(message = ""): void {
+  feedback.textContent = message;
+  feedback.hidden = !message;
+}
+
+function node<K extends keyof HTMLElementTagNameMap>(
+  tag: K, text?: string, className?: string,
+): HTMLElementTagNameMap[K] {
+  const item = document.createElement(tag);
+  if (text !== undefined) item.textContent = text;
+  if (className) item.className = className;
+  return item;
+}
+
+function sourceButton(label: string, action: () => void): HTMLButtonElement {
+  const item = node("button", label, "source");
+  item.addEventListener("click", action);
+  return item;
+}
+
+function section(title: string): HTMLElement {
+  const part = node("section", undefined, "drawer-section");
+  part.append(node("h3", title));
+  details.append(part);
+  return part;
+}
+
+function pathName(file: string): string {
+  return file.replaceAll("\\", "/").split("/").slice(-2).join("/");
+}
+
+function values(item: HTMLElement, captured: Record<string, ValueTrace> | undefined): void {
+  const entries = Object.entries(captured ?? {});
+  item.append(entries.length ? node("pre", entries.map(([name, value]) => `${name} = ${value.preview}`).join("\n"))
+    : node("p", "No local values captured.", "caption"));
+}
+
+function showException(failure?: TraceFailure, selectedHop = false): void {
+  if (!failure) {
+    details.append(node("p", model?.error ?? "No exception traceback captured.", "empty"));
+    return;
+  }
+  const part = section(failure.type);
+  part.append(node("p", failure.message));
+  if (selectedHop) {
+    part.append(node("pre", failure.stack.map((frame) => `${frame.file}:${frame.line} ${frame.func ?? ""}`).join("\n")));
+  } else {
+    for (const [index, frame] of failure.stack.entries()) {
+      const label = `${pathName(frame.file)}:${frame.line}${frame.func ? ` · ${frame.func}` : ""}`;
+      if (frame.file.startsWith("node:") || frame.file.startsWith("<")) {
+        part.append(node("p", label, "caption"));
+      } else {
+        part.append(sourceButton(label, () => jump("exception", index)));
+      }
+    }
+  }
+  values(section("Locals at the exception"), failure.locals);
+}
+
+function drawDetails(): void {
+  details.replaceChildren();
+  const hop = model?.hops.find((item) => (item.id ?? item.index) === selected);
+  button("all-hops").hidden = selected === undefined || active === "exception";
+  button("all-hops").textContent = active === "sql" ? "All SQL" : "All hops";
+  if (active === "exception") {
+    showException(model?.failure);
+  } else if (active === "sql") {
+    const queries = (model?.sql ?? []).map((query, index) => ({ query, index }))
+      .filter(({ query }) => !hop || query.hopId === hop.id);
+    if (!queries.length) {
+      details.append(node("p", hop ? "No SQL recorded in this call." : "No SQL statement records captured.", "empty"));
+    }
+    for (const { query, index } of queries) {
+      const item = section(`${query.driver} · ${query.elapsedMs.toFixed(2)} ms`);
+      item.append(sourceButton(`${pathName(query.file)}:${query.line}`, () => jump("sql", index)));
+      item.append(node("pre", query.statement || "Statement unavailable."));
+    }
+  } else if (hop) {
+    const item = section(hop.funcName);
+    item.append(node("p", `${hop.durationMs.toFixed(2)} ms`, "caption"));
+    item.append(
+      sourceButton(`Caller · ${pathName(hop.callerFile)}:${hop.callerLine}`, () => jump("hop", hop.index, "caller")),
+      sourceButton(`Callee · ${pathName(hop.calleeFile)}:${hop.calleeLine}`, () => jump("hop", hop.index)),
+    );
+    values(section("Locals"), hop.locals);
+    if (hop.returnSummary) section("Return value").append(node("pre", hop.returnSummary.preview));
+    const queryCount = model?.sql.filter((query) => query.hopId === hop.id).length ?? 0;
+    if (queryCount) section("SQL").append(sourceButton(`${queryCount} ${queryCount === 1 ? "query" : "queries"} in this call`, () => selectTab("sql")));
+    if (hop.failure) showException(hop.failure, true);
+  } else if (model?.hops.length) {
+    for (const item of model.hops) {
+      const row = node("button", undefined, "drawer-row");
+      row.append(
+        node("span", `${item.funcName}\n${pathName(item.calleeFile)}:${item.calleeLine}`, "row-label"),
+        node("span", `${item.durationMs.toFixed(2)} ms`, "row-time"),
+      );
+      row.addEventListener("click", () => selectHop(item.id ?? item.index));
+      details.append(row);
+    }
+  } else {
+    details.append(node("p", "No cross-file hops captured.", "empty"));
+  }
+}
+
+function selectTab(tab: Tab, focus = false): void {
+  active = tab;
+  for (const name of tabs) {
+    const item = button(`${name}-tab`);
+    item.tabIndex = name === tab ? 0 : -1;
+    item.setAttribute("aria-selected", String(name === tab));
+  }
+  details.setAttribute("aria-labelledby", `${tab}-tab`);
+  if (focus) button(`${tab}-tab`).focus();
+  drawDetails();
+}
+
+function selectHop(id: number): void {
+  selected = id;
+  diagram.querySelectorAll(".messageText").forEach((item, index) => {
+    const hop = model?.hops[index];
+    item.classList.toggle("selected", !!hop && (hop.id ?? hop.index) === selected);
+  });
+  selectTab("hop");
+}
+
+function bindSvg(displayed: InspectorModel): void {
+  function interactive(item: SVGElement, label: string, action: () => void, keyboard = true): void {
+    item.addEventListener("click", action);
+    if (!keyboard) return;
+    item.setAttribute("role", "button");
+    item.setAttribute("tabindex", "0");
+    item.setAttribute("aria-label", label);
+    item.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        action();
+      }
+    });
+  }
+  for (const [index, actor] of displayed.participants.entries()) {
+    const group = diagram.querySelector<SVGElement>(`[data-et="participant"][data-id="${actor.id}"]`);
+    if (group) interactive(group, `Open ${actor.label} at line ${actor.line}`, () => jump("participant", index, undefined, diagramRevision));
+  }
+  const arrows = diagram.querySelectorAll<SVGElement>('[data-et="message"]');
+  const labels = diagram.querySelectorAll<SVGElement>(".messageText");
+  for (const [index, hop] of displayed.hops.entries()) {
+    const arrow = arrows[index];
+    if (arrow?.dataset.from !== hop.from || arrow.dataset.to !== hop.to) continue;
+    const open = () => {
+      selectHop(hop.id ?? hop.index);
+      jump("hop", index, undefined, diagramRevision);
+    };
+    const hit = arrow.cloneNode(false) as SVGElement;
+    for (const attribute of ["data-et", "data-id", "marker-end", "marker-start", "style"]) hit.removeAttribute(attribute);
+    hit.setAttribute("class", "arrow-area");
+    arrow.before(hit);
+    interactive(hit, hop.label, open, false);
+    interactive(arrow, hop.label, open, false);
+    if (labels[index]) interactive(labels[index], `Open ${hop.label}`, open);
+  }
+}
+
+async function render(source: string, displayed: InspectorModel): Promise<void> {
+  const version = ++renderVersion;
+  pendingSource = source;
+  try {
+    const styles = getComputedStyle(document.body);
+    const theme = (name: string) => styles.getPropertyValue(`--vscode-${name}`).trim();
+    mermaid.initialize({
+      startOnLoad: false, securityLevel: "strict", theme: "base", maxTextSize: 2_000_000,
+      suppressErrorRendering: true,
+      fontFamily: theme("editor-font-family"),
+      themeVariables: {
+        background: theme("editor-background"), primaryColor: theme("editor-background"),
+        actorBkg: theme("editor-background"), actorTextColor: theme("editor-foreground"),
+        actorBorder: theme("panel-border") === "transparent" ? theme("descriptionForeground") : theme("panel-border"),
+        actorLineColor: theme("descriptionForeground"), signalColor: theme("textLink-foreground"),
+        signalTextColor: theme("editor-foreground"), lineColor: theme("textLink-foreground"),
+      },
+      sequence: { useMaxWidth: false, mirrorActors: false, wrap: false, messageMargin: 36,
+        actorMargin: 80, width: 154, height: 34, showSequenceNumbers: false },
+    });
+    const { svg } = await mermaid.render(`inlinetrace-sequence-${version}`, source);
+    if (version !== renderVersion) return;
+    diagram.innerHTML = svg;
+    renderedSource = source;
+    diagramRevision = revision;
+    diagram.hidden = false;
+    empty.hidden = true;
+    bindSvg(displayed);
+    if (fitNext) {
+      fitNext = false;
+      fitDiagram();
+    }
+    if (selected !== undefined) selectHop(selected);
+  } catch {
+    if (version === renderVersion) {
+      diagram.hidden = true;
+      empty.hidden = false;
+      empty.textContent = "The sequence could not be rendered. Copy Mermaid to inspect its source.";
+    }
+  } finally {
+    if (version === renderVersion) pendingSource = "";
+  }
+}
+
+function updateZoom(factor: number, reset = false, anchor?: { x: number; y: number }): void {
+  const previous = zoom;
+  zoom = Math.max(.35, Math.min(2.5, factor));
+  diagram.style.zoom = String(zoom);
+  const rect = viewport.getBoundingClientRect();
+  const x = anchor ? anchor.x - rect.left : rect.width / 2;
+  const y = anchor ? anchor.y - rect.top : rect.height / 2;
+  viewport.scrollTo(reset ? 0 : (viewport.scrollLeft + x) * zoom / previous - x,
+    reset ? 0 : (viewport.scrollTop + y) * zoom / previous - y);
+  button("zoom-reset").textContent = `${Math.round(zoom * 100)}%`;
+}
+
+function fitDiagram(): void {
+  const intrinsicWidth = diagram.getBoundingClientRect().width / zoom;
+  if (intrinsicWidth > 0) {
+    updateZoom(Math.min(1, viewport.clientWidth / intrinsicWidth), true);
+  }
+}
+
+function snapshot(incoming?: InspectorModel): void {
+  if (model?.runId !== incoming?.runId) {
+    selected = undefined;
+    renderedSource = "";
+    pendingSource = "";
+    fitNext = true;
+    updateZoom(1, true);
+  }
+  model = incoming;
+  element("target").textContent = model?.target ?? "No trace yet";
+  element("status").textContent = model?.status ?? "—";
+  element("status").dataset.outcome = model?.outcome ?? "";
+  element("duration").textContent = model?.durationMs === undefined ? "—" : `${model.durationMs.toFixed(1)} ms`;
+  element("database").textContent = model ? `${model.queryCount} ${model.queryCount === 1 ? "query" : "queries"} · ${model.queryDurationMs.toFixed(1)} ms` : "—";
+  element("hop-count").textContent = model ? String(model.hops.length) : "";
+  element("sql-count").textContent = model ? String(model.sql.length) : "";
+  button("copy").disabled = !model?.hops.length;
+  button("export").disabled = !model;
+  button("workspace").setAttribute("aria-pressed", String(!scope));
+  button("packages").setAttribute("aria-pressed", String(scope));
+  notice(scope && model && !model.packageCapture ? "Package capture was off for this run. Enable inlinetrace.includeLibraries before the next run." : model?.error);
+  if (!model?.hops.length) {
+    ++renderVersion;
+    renderedSource = pendingSource = "";
+    diagram.replaceChildren();
+    diagram.hidden = true;
+    empty.hidden = false;
+    empty.textContent = !model ? "Run a file, request, or test to inspect its calls."
+      : model.outcome === "running" ? "Waiting for cross-file calls…" : "No cross-file calls captured for this scope.";
+  } else if (model.mermaid === renderedSource) {
+    diagramRevision = revision;
+  } else if (model.mermaid !== pendingSource) {
+    void render(model.mermaid, model);
+  }
+  drawDetails();
+}
+
+button("workspace").onclick = () => send("scope", { includePackages: false });
+button("packages").onclick = () => send("scope", { includePackages: true });
+button("copy").onclick = () => send("copy");
+button("export").onclick = () => send("export");
+button("zoom-fit").onclick = () => fitDiagram();
+button("zoom-in").onclick = () => updateZoom(zoom * 1.2);
+button("zoom-out").onclick = () => updateZoom(zoom / 1.2);
+button("zoom-reset").onclick = () => updateZoom(1, true);
+button("all-hops").onclick = () => {
+  selected = undefined;
+  diagram.querySelector(".messageText.selected")?.classList.remove("selected");
+  drawDetails();
+};
+for (const [index, tab] of tabs.entries()) {
+  const item = button(`${tab}-tab`);
+  item.onclick = () => selectTab(tab);
+  item.onkeydown = (event) => {
+    const next = event.key === "ArrowRight" ? (index + 1) % tabs.length
+      : event.key === "ArrowLeft" ? (index + tabs.length - 1) % tabs.length
+      : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : undefined;
+    if (next !== undefined) {
+      event.preventDefault();
+      selectTab(tabs[next], true);
+    }
+  };
+}
+viewport.addEventListener("wheel", (event) => {
+  if (!event.ctrlKey && !event.metaKey) return;
+  event.preventDefault();
+  updateZoom(zoom * Math.exp(-event.deltaY * .004), false, { x: event.clientX, y: event.clientY });
+}, { passive: false });
+let drag: { id: number; x: number; y: number; left: number; top: number } | undefined;
+viewport.addEventListener("pointerdown", (event) => {
+  const interactive = (event.target as Element | null)?.closest('[role="button"], [data-et="message"], .arrow-area');
+  if (event.button !== 0 || event.pointerType !== "mouse" || interactive) return;
+  drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
+  viewport.setPointerCapture(event.pointerId);
+  viewport.classList.add("dragging");
+});
+viewport.addEventListener("pointermove", (event) => {
+  if (drag?.id !== event.pointerId) return;
+  viewport.scrollTo(drag.left + drag.x - event.clientX, drag.top + drag.y - event.clientY);
+});
+viewport.addEventListener("lostpointercapture", () => {
+  drag = undefined;
+  viewport.classList.remove("dragging");
+});
+window.addEventListener("message", (event) => {
+  if (event.data?.type === "snapshot") {
+    revision = event.data.revision;
+    scope = event.data.includePackages;
+    snapshot(event.data.model);
+  } else if (event.data?.type === "notice") {
+    notice(event.data.message);
+  }
+});
+new MutationObserver(() => {
+  if (model?.hops.length) void render(model.mermaid, model);
+}).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+drawDetails();
+send("ready");

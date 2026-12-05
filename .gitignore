@@ -1,5 +1,6 @@
 node_modules/
 .npm-cache/
 dist/
+media/
 *.vsix
 __pycache__/

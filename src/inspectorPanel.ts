@@ -1,0 +1,179 @@
+import { randomBytes } from "node:crypto";
+import path from "node:path";
+import * as vscode from "vscode";
+import { exportTraceLogs } from "./exportLogs";
+import { createInspection } from "./inspectionModel";
+import { SourceLocation, TraceStore } from "./traceStore";
+
+export function inspectorHtml(script: string, styles: string, source: string, nonce: string): string {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src ${source} 'unsafe-inline'; img-src ${source} data:; connect-src 'none';">
+  <link rel="stylesheet" href="${styles}">
+  <title>InlineTrace Flow Inspector</title>
+</head>
+<body>
+  <header class="header">
+    <div class="summary">
+      <div class="target"><span class="eyebrow">Flow Inspector</span><h1 id="target">No trace yet</h1></div>
+      <dl class="metrics">
+        <div><dt>Status</dt><dd id="status">—</dd></div>
+        <div><dt>Duration</dt><dd id="duration">—</dd></div>
+        <div><dt>Database</dt><dd id="database">—</dd></div>
+      </dl>
+    </div>
+    <div class="toolbar">
+      <div class="segment" role="group" aria-label="Trace scope">
+        <button id="workspace" aria-pressed="true">Workspace Only</button>
+        <button id="packages" aria-pressed="false">Include Packages</button>
+      </div>
+      <div class="actions">
+        <button id="copy" disabled>Copy Mermaid</button>
+        <button id="export" class="primary" disabled>Export Trace Logs</button>
+      </div>
+    </div>
+  </header>
+  <main class="layout">
+    <section class="canvas" aria-label="Call sequence">
+      <div class="section-bar">
+        <h2>Call sequence <span id="hop-count" class="count"></span></h2>
+        <div class="zoom" role="group" aria-label="Diagram zoom">
+          <button id="zoom-fit" title="Fit diagram to width">Fit</button>
+          <button id="zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
+          <button id="zoom-reset" title="Reset view" aria-label="Reset view">100%</button>
+          <button id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+        </div>
+      </div>
+      <div id="viewport" class="viewport" tabindex="0" aria-label="Sequence diagram. Drag empty space to pan.">
+        <p id="empty" class="empty">Run a file, request, or test to inspect its calls.</p>
+        <div id="diagram" hidden></div>
+      </div>
+      <p id="feedback" class="feedback" role="status" hidden></p>
+    </section>
+    <aside class="drawer" aria-label="Trace details">
+      <div class="section-bar"><h2>Trace details</h2><button id="all-hops" hidden>All hops</button></div>
+      <div class="segment tabs" role="tablist" aria-label="Trace details">
+        <button id="hop-tab" role="tab" aria-selected="true" aria-controls="details">Hops</button>
+        <button id="sql-tab" role="tab" aria-selected="false" aria-controls="details" tabindex="-1">SQL <span id="sql-count"></span></button>
+        <button id="exception-tab" role="tab" aria-selected="false" aria-controls="details" tabindex="-1">Exception</button>
+      </div>
+      <div id="details" class="details" role="tabpanel" aria-labelledby="hop-tab" tabindex="0"></div>
+    </aside>
+  </main>
+  <script nonce="${nonce}" src="${script}"></script>
+</body>
+</html>`;
+}
+
+export class InspectorPanel implements vscode.Disposable {
+  private panel?: vscode.WebviewPanel;
+  private ready = false;
+  private includePackages = false;
+  private lastPayload?: ReturnType<typeof createInspection>;
+  private revision = 0;
+
+  constructor(private readonly extensionUri: vscode.Uri, private readonly store: TraceStore) {}
+
+  show(): void {
+    if (this.panel) {
+      this.panel.reveal(vscode.ViewColumn.Beside);
+      return;
+    }
+    const media = vscode.Uri.joinPath(this.extensionUri, "media");
+    const panel = vscode.window.createWebviewPanel("inlinetrace.inspector", "InlineTrace Flow Inspector", vscode.ViewColumn.Beside, {
+      enableScripts: true,
+      retainContextWhenHidden: true,
+      localResourceRoots: [media],
+    });
+    this.panel = panel;
+    this.ready = false;
+    const webview = panel.webview;
+    panel.onDidDispose(() => {
+      this.panel = undefined;
+      this.ready = false;
+      this.lastPayload = undefined;
+    });
+    const subscription = webview.onDidReceiveMessage((raw: unknown) => {
+      if (this.panel === panel && raw && typeof raw === "object") {
+        void this.handle(raw as Record<string, unknown>).catch((error: unknown) => {
+          void vscode.window.showErrorMessage(`InlineTrace: ${error instanceof Error ? error.message : String(error)}`);
+        });
+      }
+    });
+    panel.onDidDispose(() => subscription.dispose());
+    const resource = (name: string) => webview.asWebviewUri(vscode.Uri.joinPath(media, name)).toString();
+    webview.html = inspectorHtml(resource("inspector.js"), resource("inspector.css"), webview.cspSource, randomBytes(16).toString("hex"));
+  }
+
+  refresh(): void {
+    if (!this.ready || !this.panel) {
+      return;
+    }
+    const data = this.store.inspection();
+    this.lastPayload = data && createInspection(data.run, data.trace, this.includePackages);
+    void this.panel.webview.postMessage({
+      type: "snapshot", model: this.lastPayload, revision: ++this.revision, includePackages: this.includePackages,
+    });
+  }
+
+  private async handle(message: Record<string, unknown>): Promise<void> {
+    switch (message.type) {
+      case "ready":
+        this.ready = true;
+        this.refresh();
+        return;
+      case "scope":
+        if (typeof message.includePackages === "boolean") {
+          this.includePackages = message.includePackages;
+          this.refresh();
+        }
+        return;
+    }
+    const data = this.store.inspection();
+    const model = this.lastPayload;
+    if (!data || !model || data.run.id !== model.runId || message.revision !== this.revision) {
+      return;
+    }
+    if (message.type === "copy" && model.hops.length) {
+      await vscode.env.clipboard.writeText(model.mermaid);
+      void this.panel?.webview.postMessage({ type: "notice", message: "Mermaid copied." });
+    } else if (message.type === "export") {
+      await exportTraceLogs(data.run, data.trace, this.includePackages);
+    } else if (message.type === "jump") {
+      const index = message.index;
+      if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0) {
+        return;
+      }
+      let location: SourceLocation | undefined;
+      if (message.source === "hop") {
+        const hop = model.hops[index];
+        location = hop && (message.side === "caller" ? { file: hop.callerFile, line: hop.callerLine }
+          : { file: hop.calleeFile, line: hop.calleeLine });
+      } else if (message.source === "participant") {
+        location = model.participants[index];
+      } else if (message.source === "sql") {
+        location = model.sql[index];
+      } else if (message.source === "exception") {
+        location = model.failure?.stack[index];
+      } else if (message.source === "crash") {
+        location = model.failure;
+      }
+      if (location && path.isAbsolute(location.file)) {
+        const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(location.file));
+        if (location.line > 0 && location.line <= doc.lineCount) {
+          const editor = await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.One, preview: true });
+          const position = new vscode.Position(location.line - 1, 0);
+          editor.selection = new vscode.Selection(position, position);
+          editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+        }
+      }
+    }
+  }
+
+  dispose(): void {
+    this.panel?.dispose();
+  }
+}
