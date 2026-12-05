@@ -1,0 +1,6 @@
+fastapi
+httpx
+Flask
+Django
+pytest
+pytest-asyncio

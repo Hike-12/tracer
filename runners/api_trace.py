@@ -95,13 +95,13 @@ def candidate_files(file, root):
                 yield candidate
 
 
-def same_endpoint(callback, file, target, method):
+def same_endpoint(callback, file, target):
     if callback is None:
         return False
-    owner, _, _ = target["name"].rpartition(".")
+    owner, _, handler = target["name"].rpartition(".")
     view_class = getattr(callback, "view_class", None)
     if view_class is not None and owner:
-        callback = getattr(view_class, method.lower(), None)
+        callback = getattr(view_class, handler, None)
     try:
         original = inspect.unwrap(callback)
         return (Path(inspect.getfile(original)).resolve() == file and
@@ -135,13 +135,13 @@ def web_app(app):
 def matching_route(app, file, target, request):
     kind, routes = web_app(app)
     method = request["method"]
-    matching = [route for route, endpoint, methods in routes
-                if method in methods and same_endpoint(endpoint, file, target, method)]
+    matching = [(route, methods) for route, endpoint, methods in routes
+                if same_endpoint(endpoint, file, target)]
     if not matching:
         return None
     hinted = target.get("path", "")
-    route = next((item for item in matching if hinted and item == hinted), None)
-    route = route or next((item for item in matching if hinted and item.endswith(hinted)), matching[0])
+    route, _ = max(matching, key=lambda item: (bool(hinted and item[0] == hinted),
+                                                bool(hinted and item[0].endswith(hinted)), method in item[1]))
     return kind, app, route
 
 
@@ -162,7 +162,7 @@ def discover_app(file, root, target, request, override):
         kind, _ = web_app(app)
         if kind and request.get("path"):
             return kind, app, None
-        raise TraceError("The configured app does not register the selected view for this method. Check the method or enter a request path.")
+        raise TraceError("The configured app does not register the selected view. Check the entrypoint or enter a request path.")
 
     first_import_error = None
     for candidate in candidate_files(file, root):
@@ -188,7 +188,7 @@ def discover_app(file, root, target, request, override):
                 first_import_error = error
     if first_import_error is not None:
         raise TraceError("Could not load a matching Python app ({}). Set inlinetrace.pythonApp or check the selected interpreter.".format(first_import_error)) from first_import_error
-    raise TraceError("No app registered this view for the selected method. Check the method or set inlinetrace.pythonApp.")
+    raise TraceError("No app registered this view. Set inlinetrace.pythonApp or inlinetrace.djangoSettingsModule for this project.")
 
 
 def django_settings(file, root, override):
@@ -229,11 +229,14 @@ def django_route(file, target, request, settings_module):
 
     os.environ["DJANGO_SETTINGS_MODULE"] = settings_module
     django.setup()
-    for route, callback in django_urls(get_resolver().url_patterns):
-        if same_endpoint(callback, file, target, request["method"]):
-            if not request.get("path") and any(char in route for char in "^$()[]\\"):
-                raise TraceError("Enter a concrete request path for this Django URL pattern.")
-            return "django", None, "/" + route.lstrip("/")
+    matches = [route for route, callback in django_urls(get_resolver().url_patterns)
+               if same_endpoint(callback, file, target)]
+    if matches:
+        hinted = target.get("path", "").lstrip("/")
+        route = next((item for item in matches if hinted and item.endswith(hinted)), matches[0])
+        if not request.get("path") and any(char in route for char in "^$()[]\\"):
+            raise TraceError("Enter a concrete request path for this Django URL pattern.")
+        return "django", None, "/" + route.lstrip("/")
     if request.get("path"):
         return "django", None, None
     raise TraceError("Could not match this view to a Django URL. Enter its request path.")
