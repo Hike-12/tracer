@@ -268,7 +268,18 @@ def response_preview(trace, raw, content_type, encoding):
         as_text = raw[:16384].decode("utf-8", errors="replace")
     if "json" in content_type.lower() and len(raw) <= 16384:
         try:
-            return truncate(json.dumps(trace.safe_value(json.loads(as_text)), indent=2, ensure_ascii=True), 1400)
+            data = json.loads(as_text)
+            remember_json_secrets(trace, data)
+
+            def clean(value):
+                if isinstance(value, dict):
+                    return {trace.scrub(key): "***" if SECRET_NAME.search(key) else clean(item)
+                            for key, item in value.items()}
+                if isinstance(value, list):
+                    return [clean(item) for item in value]
+                return trace.scrub(value) if isinstance(value, str) else value
+
+            return truncate(json.dumps(clean(data), indent=2, ensure_ascii=False), 1400)
         except (ValueError, RecursionError):
             pass
     if content_type and not content_type.startswith("text/") and "json" not in content_type.lower():
@@ -276,16 +287,28 @@ def response_preview(trace, raw, content_type, encoding):
     return truncate(trace.scrub(as_text), 1400)
 
 
+def remember_json_secrets(trace, value):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if SECRET_NAME.search(key):
+                trace.hide(item)
+            remember_json_secrets(trace, item)
+    elif isinstance(value, list):
+        for item in value:
+            remember_json_secrets(trace, item)
+
+
 def client_response(trace, kind, app, method, url, headers, body):
     def measure(send, read, encoding):
-        queries_before = trace.query_count
-        query_time_before = trace.query_duration
         started = time.perf_counter()
-        response = send()
-        raw = read(response)
+        trace.capturing = True
+        try:
+            response = send()
+            raw = read(response)
+        finally:
+            trace.capturing = False
         return (response.status_code, raw, response.headers.get("content-type", ""), encoding(response),
-                (time.perf_counter() - started) * 1000, trace.query_count - queries_before,
-                trace.query_duration - query_time_before)
+                (time.perf_counter() - started) * 1000, trace.query_count, trace.query_duration)
 
     if kind == "asgi":
         from starlette.testclient import TestClient
@@ -334,15 +357,13 @@ def client_response(trace, kind, app, method, url, headers, body):
 
 
 def run_request(trace, file, root, options):
+    trace.capturing = False
     request, target = options["request"], options["target"]
-    for fields in (request.get("headers", {}), request.get("pathParams", {}),
-                   dict(parse_qsl(request.get("query", "").lstrip("?"), keep_blank_values=True))):
-        trace.safe_value(fields)
-        for key, value in fields.items():
-            if SECRET_NAME.search(key):
-                trace.hide(value)
-    # Remember sensitive field values before app imports and line snapshots.
-    trace.safe_value(request.get("body"))
+    for fields in (request.get("headers", {}), request.get("pathParams", {}), request.get("body")):
+        remember_json_secrets(trace, fields)
+    for key, value in parse_qsl(request.get("query", "").lstrip("?"), keep_blank_values=True):
+        if SECRET_NAME.search(key):
+            trace.hide(value)
     settings = django_settings(file, root, options.get("djangoSettingsModule"))
     override = options.get("pythonApp")
     is_django = target.get("framework") == "django" and not override
@@ -357,13 +378,14 @@ def run_request(trace, file, root, options):
     if body is not None and not any(key.lower() == "content-type" for key in headers):
         headers["Content-Type"] = "application/json"
     status, content, content_type, encoding, elapsed, queries, query_time = client_response(trace, kind, app, method, url, headers, body)
+    preview = response_preview(trace, content, content_type or "", encoding)
     safe_path = urlsplit(url).path
     for secret in sorted(trace.secrets, key=len, reverse=True):
         safe_path = safe_path.replace(quote(secret, safe=""), "***")
     trace.result = {"kind": "request", "file": str(file), "line": target["line"], "method": method,
                     "path": trace.scrub(safe_path), "status": status, "durationMs": elapsed,
                     "queryCount": queries, "queryDurationMs": query_time,
-                    "bodyPreview": response_preview(trace, content, content_type or "", encoding)}
+                    "bodyPreview": preview, "contentType": (content_type or "").split(";", 1)[0]}
 
 
 def run_test(trace, file, target):

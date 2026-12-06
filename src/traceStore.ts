@@ -45,6 +45,7 @@ export interface SqlQuery extends SourceLocation {
   elapsedMs: number;
   statement?: string;
   hopId?: number;
+  connectionSetup?: boolean;
 }
 
 export interface TraceRun {
@@ -73,7 +74,7 @@ export interface FileTrace {
 
 export type TraceResult =
   | { kind: "request"; file: string; line: number; method: string; path: string; status: number;
-    durationMs: number; queryCount: number; queryDurationMs?: number; bodyPreview: string }
+    durationMs: number; queryCount: number; queryDurationMs?: number; bodyPreview: string; contentType?: string }
   | { kind: "test"; file: string; line: number; name: string; exitCode: number;
     durationMs: number; passed: number; failed: number; skipped: number };
 

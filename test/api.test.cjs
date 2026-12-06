@@ -70,20 +70,37 @@ function hop(trace, caller, callee, functionName) {
 }
 
 test("FastAPI TestClient traces a mounted router, service, and SQLite repo", () => {
-  const { store, trace, target, snapshots } = run("fastapi", "routes.py", "lookup", {
+  const { store, trace, target, snapshot, snapshots } = run("fastapi", "routes.py", "lookup", {
     method: "POST", pathParams: { item_id: 20 }, query: "limit=1",
     headers: { Authorization: "Bearer fixture-credential" }, body: { tag: "test" },
   });
-  assert.equal(target.line, 7);
+  assert.equal(target.line, 8);
   assert.equal(store.result.status, 201);
   assert.equal(store.result.path, "/api/items/20");
   assert.equal(store.result.queryCount, 1);
+  assert.equal(snapshot.queryCount, 1);
+  assert.equal(snapshot.sql.length, 1);
+  assert.equal(snapshot.sql[0].hopId, trace("repo.py").calls.find((call) => call.funcName === "fetch").id);
+  assert.equal(trace("main.py"), undefined);
   assert(store.result.durationMs > 0);
   assert.deepEqual(JSON.parse(store.result.bodyPreview), { item: 42, tag: "test", authorization: "***" });
   assert.doesNotMatch(JSON.stringify(snapshots), /fixture-credential/);
   hop(trace, "routes.py", "service.py", "get_item");
   hop(trace, "service.py", "repo.py", "fetch");
   assert.equal(trace("repo.py").lines[6].values.result.summary, "42");
+});
+
+test("A failed FastAPI request points to the original repository exception and captures its locals", () => {
+  const { snapshot, store, trace } = run("fastapi", "routes.py", "broken_order", { method: "GET" });
+  assert.equal(store.result.status, 500);
+  assert.equal(snapshot.failure.type, "ValueError");
+  assert.equal(snapshot.failure.message, "Cannot load order 42");
+  assert(snapshot.failure.file.endsWith("repo.py"));
+  assert.equal(snapshot.failure.line, 13);
+  assert.equal(snapshot.failure.locals.attempted.summary, "42");
+  assert.deepEqual(snapshot.failure.stack.map((frame) => frame.func), ["broken_order", "reject_order", "fail"]);
+  assert.equal(trace("repo.py").calls.find((call) => call.funcName === "fail").returnSummary, undefined);
+  assert.equal(snapshot.queryCount, 0);
 });
 
 test("Flask finds a blueprint app factory and accepts the selected route method", () => {
@@ -97,16 +114,28 @@ test("Flask finds a blueprint app factory and accepts the selected route method"
   assert.deepEqual(JSON.parse(store.result.bodyPreview), { score: 42, source: "fixture", tag: "a&b" });
   hop(trace, "views.py", "service.py", "get_value");
   hop(trace, "service.py", "repo.py", "lookup");
+  assert.equal(trace("service.py").lines[7].exception, undefined);
 });
 
 test("Django infers settings from manage.py and resolves included URLs", () => {
-  const { store, trace } = run("django", "config/views.py", "widget", {
+  const { store, trace, snapshot, target } = run("django", "config/views.py", "widget", {
     method: "GET", pathParams: { item_id: 21 }, query: "limit=21",
   });
   assert.equal(store.result.status, 200);
   assert.equal(store.result.path, "/api/widgets/21/");
   assert.deepEqual(JSON.parse(store.result.bodyPreview), { total: 42 });
+  assert.deepEqual(target.parameterHints, ["item_id"]);
+  assert.equal(store.result.queryCount, snapshot.sql.length);
+  const setup = snapshot.sql.filter((query) => query.connectionSetup);
+  assert(setup.some((query) => /PRAGMA foreign_keys = ON/i.test(query.statement)));
+  const [statement] = snapshot.sql.filter((query) => !query.connectionSetup);
+  assert.equal(setup.length + 1, snapshot.sql.length);
+  assert.equal(statement.line, 6);
+  assert.equal(statement.driver, "Django");
+  assert.equal(statement.statement, "SELECT %s + %s");
+  assert.equal(trace("config/repo.py").lines[7].values.total.summary, "42");
   hop(trace, "config/views.py", "config/service.py", "calculate");
+  hop(trace, "config/service.py", "config/repo.py", "fetch");
 });
 
 test("Starlette uses an explicit entrypoint and reports redirects as responses", () => {

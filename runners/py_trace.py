@@ -76,6 +76,8 @@ class Trace:
         self.started = time.perf_counter()
         self.hop_id = 0
         self.failure = None
+        self.exception_origins = {}
+        self.capturing = True
         self.result = None
         self.error = None
         self.secrets = set()
@@ -116,10 +118,13 @@ class Trace:
         if type(value) is str and 3 <= len(value) <= 512 and len(self.secrets) < 128:
             self.secrets.add(value)
 
-    def scrub(self, text):
+    def scrub_known(self, text):
         for secret in sorted(self.secrets, key=len, reverse=True):
             text = text.replace(secret, "***")
-        return SECRET_TEXT.sub(r"\g<1>***", text)
+        return text
+
+    def scrub(self, text):
+        return SECRET_TEXT.sub(r"\g<1>***", self.scrub_known(text))
 
     def safe_value(self, value, depth=0):
         kind = type(value)
@@ -258,7 +263,6 @@ class Trace:
             row["exception"] = {"type": type(error).__name__, "message": truncate(self.scrub(message), 500), "line": line}
 
     def capture_failure(self, frame, file, line, error, traceback):
-        self.exception(file, line, error)
         stack = []
         last_project = (frame, file, line)
         while traceback is not None:
@@ -272,17 +276,25 @@ class Trace:
         failed, source, source_line = last_project
         if not stack:
             stack.append({"file": file, "line": line, "func": frame.f_code.co_name})
+        identity = (id(error), id(failed), source_line)
+        origin = self.exception_origins.get(identity)
+        if origin is None or origin[0] is not error:
+            origin = (error, self.locals(failed))
+            self.exception_origins[identity] = origin
+            if len(self.exception_origins) > 64:
+                self.exception_origins.pop(next(iter(self.exception_origins)))
         try:
             message = str(error)
         except Exception:
             message = "<unavailable>"
         failure = {"file": source, "line": source_line, "func": failed.f_code.co_name,
                    "type": type(error).__name__, "message": truncate(self.scrub(message), 1500),
-                   "stack": stack, "locals": self.locals(failed)}
-        self.failure = failure
+                   "stack": stack, "locals": origin[1]}
         return failure
 
     def trace(self, frame, event, arg):
+        if not self.capturing:
+            return None
         if event == "call":
             file = self.file_for(frame.f_code.co_filename)
             if not file:
@@ -315,6 +327,7 @@ class Trace:
                 state.update(line=frame.f_lineno, line_at=time.perf_counter(), exc=False)
             elif event == "exception" and not isinstance(arg[1], (StopIteration, StopAsyncIteration, GeneratorExit)):
                 state["failure"] = self.capture_failure(frame, state["file"], frame.f_lineno, arg[1], arg[2])
+                state["failure_line"] = frame.f_lineno
                 state["exc"] = True
             elif event == "return":
                 self.finish_line(state, frame, now)
@@ -324,11 +337,21 @@ class Trace:
                 if not suspended:
                     self.frames.pop(frame_id, None)
                     unwinding = bool(state.get("failure")) and frame.f_lasti not in return_offsets(frame.f_code)
+                    if unwinding:
+                        self.failure = state["failure"]
+                        line = state["failure_line"]
+                        failed_line = self.row(state["file"], line)
+                        if failed_line is not None:
+                            failed_line["exception"] = {
+                                "type": self.failure["type"], "message": truncate(self.failure["message"], 500), "line": line,
+                            }
                     self.add_hop(frame, state, arg, unwinding)
             self.publish()
             return self.trace
 
     def profile(self, frame, event, arg):
+        if not self.capturing:
+            return
         if event.startswith("c_"):
             if getattr(arg, "__name__", "") not in {"execute", "executemany", "executescript"}:
                 return
@@ -371,9 +394,11 @@ class Trace:
                                  "func": at.f_code.co_name, "driver": driver, "elapsedMs": elapsed}
                         if state:
                             query["hopId"] = state["id"]
+                        if connection_setup(frame):
+                            query["connectionSetup"] = True
                         if type(statement) is str:
                             shape = SQL_LITERALS.sub("?", statement[:8192])
-                            query["statement"] = truncate(self.scrub(" ".join(shape.split())), 500)
+                            query["statement"] = truncate(self.scrub_known(" ".join(shape.split())), 500)
                         self.queries.append(query)
                         if len(self.queries) > 300:
                             self.queries.pop(0)
@@ -383,6 +408,17 @@ class Trace:
                         db = row.setdefault("db", {"count": 0, "elapsedMs": 0.0})
                         db["count"] += 1
                         db["elapsedMs"] += elapsed
+
+
+def connection_setup(frame):
+    while frame:
+        module = frame.f_globals.get("__name__", "")
+        if isinstance(module, str) and module.startswith("django.db.backends.") and frame.f_code.co_name in {
+            "get_new_connection", "init_connection_state", "ensure_connection",
+        }:
+            return True
+        frame = frame.f_back
+    return False
 
 
 def wrap_sqlite(trace):
@@ -510,7 +546,8 @@ def run_traced(file, roots, timeout_ms, include_libraries, operation, runner_fil
                     traceback = traceback.tb_next
                 if first_project:
                     traceback, filename = first_project
-                    trace.capture_failure(traceback.tb_frame, filename, traceback.tb_lineno, error, error.__traceback__)
+                    trace.failure = trace.capture_failure(traceback.tb_frame, filename, traceback.tb_lineno, error, error.__traceback__)
+                    trace.exception(trace.failure["file"], trace.failure["line"], error)
     finally:
         sys.settrace(None)
         sys.setprofile(None)

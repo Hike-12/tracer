@@ -91,7 +91,9 @@ def discover(source):
         if not decorated and not endpoints and len(params) > (owner is not None) and params[int(owner is not None)].arg == "request":
             if owner is None or node.name.upper() in HTTP_METHODS:
                 methods = [node.name.upper()] if owner is not None else ["GET"]
-                yield route(node, name, "auto", "", methods, node.lineno)
+                target = route(node, name, "auto", "", methods, node.lineno)
+                target["parameterHints"] = [parameter.arg for parameter in params[int(owner is not None) + 1:]]
+                yield target
 
     targets = []
     for statement in tree.body:
