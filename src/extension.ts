@@ -132,9 +132,9 @@ export function activate(context: vscode.ExtensionContext): void {
         const result = store.result;
         const summary = summarizeResult(result);
         if (result.kind === "request") {
-          void vscode.window.showInformationMessage(summary, "Show Response").then((choice) => {
-            if (choice === "Show Response" && store.result === result) {
-              void vscode.window.showInformationMessage(result.bodyPreview || "Empty response body", { modal: true, detail: summary });
+          void vscode.window.showInformationMessage(summary, "Inspect Response").then((choice) => {
+            if (choice === "Inspect Response" && store.result === result) {
+              inspector.show("response");
             }
           });
         } else if (outcome === "error") {

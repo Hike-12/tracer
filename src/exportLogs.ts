@@ -26,7 +26,7 @@ function crashText(failure: TraceFailure): string {
 export function formatTraceLog(run: TraceRun, trace: TraceSnapshot, includePackages = true): string {
   const model = createInspection(run, trace, includePackages);
   const queryList = model.sql.map((query) =>
-    `[${query.id}] ${query.driver} · ${query.elapsedMs.toFixed(3)} ms · ${query.file}:${query.line}\n${query.statement || "(Statement unavailable)"}`);
+    `[${query.id}] ${query.driver}${query.connectionSetup ? " connection setup" : ""} · ${query.elapsedMs.toFixed(3)} ms · ${query.file}:${query.line}\n${query.statement || "(Statement unavailable)"}`);
   const files = Object.entries(trace.files).filter(([file]) => includePackages || workspaceFile(file, run.roots));
   const lineTrace = files.flatMap(([file, details]) => {
     const rows = Object.entries(details.lines).sort(([a], [b]) => Number(a) - Number(b));

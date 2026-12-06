@@ -71,6 +71,16 @@ test("Inspector deduplicates call copies, filters packages, and maps the real so
   assert.doesNotMatch(workspace.mermaid, /\n\s*participant injected|<script>|should-not-export/);
 });
 
+test("Same-named functions in one file keep distinct participant jump targets", () => {
+  const { createInspection } = loadInspector();
+  const other = { ...call, id: 4, calleeLine: 19 };
+  const scoped = { ...fixture, files: { [repo]: { lines: {}, calls: [call, other] } } };
+  const model = createInspection(run, scoped, false);
+  const targets = model.hops.map((hop) => model.participants.find((item) => item.id === hop.to));
+  assert.deepEqual(targets.map((target) => target.line), [3, 19]);
+  assert.notEqual(targets[0].id, targets[1].id);
+});
+
 test("Markdown includes scoped flow, SQL, line details, and source-mapped crash frames", () => {
   const { formatTraceLog } = loadInspector();
   const markdown = formatTraceLog(run, fixture, false);

@@ -12,7 +12,7 @@ const diagram = element("diagram");
 const feedback = element("feedback");
 const details = element("details");
 const empty = element("empty");
-const tabs = ["hop", "sql", "exception"] as const;
+const tabs = ["hop", "sql", "exception", "response"] as const;
 type Tab = typeof tabs[number];
 
 let model: InspectorModel | undefined;
@@ -97,9 +97,22 @@ function showException(failure?: TraceFailure, selectedHop = false): void {
 function drawDetails(): void {
   details.replaceChildren();
   const hop = model?.hops.find((item) => (item.id ?? item.index) === selected);
-  button("all-hops").hidden = selected === undefined || active === "exception";
+  button("all-hops").hidden = selected === undefined || active === "exception" || active === "response";
   button("all-hops").textContent = active === "sql" ? "All SQL" : "All hops";
-  if (active === "exception") {
+  if (active === "response" && model?.response) {
+    const response = section(model.status);
+    if (model.response.contentType) {
+      response.append(node("p", model.response.contentType, "caption"));
+    }
+    if (model.response.preview) {
+      const body = node("pre", model.response.preview);
+      body.tabIndex = 0;
+      body.setAttribute("aria-label", "Response body");
+      response.append(body);
+    } else {
+      response.append(node("p", "Empty response body.", "caption"));
+    }
+  } else if (active === "exception") {
     showException(model?.failure);
   } else if (active === "sql") {
     const queries = (model?.sql ?? []).map((query, index) => ({ query, index }))
@@ -109,6 +122,9 @@ function drawDetails(): void {
     }
     for (const { query, index } of queries) {
       const item = section(`${query.driver} · ${query.elapsedMs.toFixed(2)} ms`);
+      if (query.connectionSetup) {
+        item.append(node("p", "Connection setup", "caption"));
+      }
       item.append(sourceButton(`${pathName(query.file)}:${query.line}`, () => jump("sql", index)));
       item.append(node("pre", query.statement || "Statement unavailable."));
     }
@@ -260,7 +276,7 @@ function fitDiagram(minimum = .35): void {
   }
 }
 
-function snapshot(incoming?: InspectorModel): void {
+function snapshot(incoming?: InspectorModel, preferredTab?: Tab): void {
   if (model?.runId !== incoming?.runId) {
     selected = undefined;
     renderedSource = "";
@@ -269,6 +285,7 @@ function snapshot(incoming?: InspectorModel): void {
     updateZoom(1, true);
   }
   model = incoming;
+  button("response-tab").hidden = !model?.response;
   element("target").textContent = model?.target ?? "No trace yet";
   element("status").textContent = model?.status ?? "Not run";
   element("status").dataset.outcome = model?.outcome ?? "";
@@ -294,7 +311,13 @@ function snapshot(incoming?: InspectorModel): void {
   } else if (model.mermaid !== pendingSource) {
     void render(model.mermaid, model);
   }
-  drawDetails();
+  if (preferredTab === "response" && model?.response) {
+    selectTab("response", true);
+  } else if (active === "response" && !model?.response) {
+    selectTab("hop");
+  } else {
+    drawDetails();
+  }
 }
 
 button("workspace").onclick = () => send("scope", { includePackages: false });
@@ -310,16 +333,18 @@ button("all-hops").onclick = () => {
   diagram.querySelector(".messageText.selected")?.classList.remove("selected");
   drawDetails();
 };
-for (const [index, tab] of tabs.entries()) {
+for (const tab of tabs) {
   const item = button(`${tab}-tab`);
   item.onclick = () => selectTab(tab);
   item.onkeydown = (event) => {
-    const next = event.key === "ArrowRight" ? (index + 1) % tabs.length
-      : event.key === "ArrowLeft" ? (index + tabs.length - 1) % tabs.length
-      : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : undefined;
+    const visible = tabs.filter((name) => !button(`${name}-tab`).hidden);
+    const index = visible.indexOf(tab);
+    const next = event.key === "ArrowRight" ? (index + 1) % visible.length
+      : event.key === "ArrowLeft" ? (index + visible.length - 1) % visible.length
+      : event.key === "Home" ? 0 : event.key === "End" ? visible.length - 1 : undefined;
     if (next !== undefined) {
       event.preventDefault();
-      selectTab(tabs[next], true);
+      selectTab(visible[next], true);
     }
   };
 }
@@ -348,7 +373,7 @@ window.addEventListener("message", (event) => {
   if (event.data?.type === "snapshot") {
     revision = event.data.revision;
     scope = event.data.includePackages;
-    snapshot(event.data.model);
+    snapshot(event.data.model, event.data.preferredTab);
   } else if (event.data?.type === "notice") {
     notice(event.data.message);
   }

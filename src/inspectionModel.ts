@@ -28,6 +28,7 @@ export interface InspectorModel {
   mermaid: string;
   sql: SqlQuery[];
   failure: TraceSnapshot["failure"];
+  response?: { preview: string; contentType?: string };
   error?: string;
 }
 
@@ -77,7 +78,7 @@ function crossFileCalls(trace: TraceSnapshot): CallHop[] {
 export function createInspection(run: TraceRun, trace: TraceSnapshot, includePackages: boolean): InspectorModel {
   const participants = new Map<string, Participant>();
   function actor(file: string, line: number, func: string): string {
-    const key = JSON.stringify([normalizedFilePath(file), func]);
+    const key = JSON.stringify([normalizedFilePath(file), line, func]);
     if (!participants.has(key)) {
       participants.set(key, { id: `p${participants.size}`, file, line, func,
         label: `${shortPath(file, run.roots)} · ${func}` });
@@ -115,5 +116,6 @@ export function createInspection(run: TraceRun, trace: TraceSnapshot, includePac
     queryCount: request?.queryCount ?? trace.queryCount ?? sql.length,
     queryDurationMs: request?.queryDurationMs ?? trace.queryDurationMs ?? sql.reduce((total, query) => total + query.elapsedMs, 0),
     packageCapture: run.includeLibraries, participants: actors, hops, mermaid, sql, failure: trace.failure, error: trace.error,
+    response: request && { preview: request.bodyPreview, contentType: request.contentType },
   };
 }

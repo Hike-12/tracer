@@ -38,7 +38,7 @@ Requests and tests run your code with its normal filesystem and database access.
 
 ## Inspect or export a run
 
-Open **InlineTrace: Open Flow Inspector** from the Command Palette or the status bar. Click a participant or arrow to jump to its source. The diagram works offline. SQL details are available for supported Python database calls.
+Open **InlineTrace: Open Flow Inspector** from the Command Palette or the status bar. Click a participant or arrow to jump to its source. The diagram works offline. For an HTTP request, use the **Response** tab to read the body and **SQL** to see the statements executed during the request.
 
 Use **Export Trace Logs** to copy Markdown to your clipboard or save it under Downloads. InlineTrace masks values for recognized secret names. Review a trace before sharing it outside your workspace.
 

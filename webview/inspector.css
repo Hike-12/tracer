@@ -81,7 +81,8 @@ h2 { font-size: 13px; font-weight: 650; }
 .viewport:has(#diagram[hidden]) { cursor: auto; }
 .feedback { border-top: 1px solid var(--border); font-size: 12px; padding-block: 8px; }
 .drawer { border-left: 1px solid var(--border); display: grid; grid-template-rows: auto auto minmax(0, 1fr); }
-.tabs { padding: 3px 12px; border-bottom: 1px solid var(--border); }
+.tabs { padding: 3px 8px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.tabs button { padding-inline: 8px; }
 .details { overflow: auto; min-width: 0; }
 .drawer-section, .drawer-row { padding: 12px 14px; border-bottom: 1px solid var(--border); }
 .drawer-section h3 { font-size: 13px; margin-bottom: 5px; overflow-wrap: anywhere; }

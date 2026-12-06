@@ -14,6 +14,7 @@ export interface RequestTarget extends Definition {
   framework: "auto" | "asgi" | "django";
   path: string;
   methods: string[];
+  parameterHints?: string[];
 }
 
 export type TraceTarget = RequestTarget | (Definition & { kind: "test" });
@@ -139,6 +140,11 @@ function objectError(text: string, valid: (value: Json) => boolean, message: str
   }
 }
 
+function routeParameters(template: string): string[] {
+  return [...new Set(Array.from(template.matchAll(/\{(\w+)(?::\w+)?\}|<(?:(?:\w+):)?(\w+)>/g),
+    (match) => match[1] ?? match[2]))];
+}
+
 export async function promptRequest(
   state: vscode.Memento, file: vscode.Uri, target: RequestTarget,
 ): Promise<RequestPayload | undefined> {
@@ -147,24 +153,34 @@ export async function promptRequest(
     method: target.methods[0] ?? "GET", path: "", pathParams: {}, headers: {}, query: "",
   };
   const payload = { ...request };
+  const required = routeParameters(target.path);
+  const hints = required.length ? required : target.parameterHints ?? [];
+  const missing = (parameters: RequestPayload["pathParams"]) =>
+    required.filter((name) => !Object.hasOwn(parameters, name) || parameters[name] === "");
   type Action = "send" | "method" | "path" | "pathParams" | "query" | "headers" | "body";
   for (;;) {
+    const unknown = payload.path ? [] : missing(payload.pathParams);
     const choices: (vscode.QuickPickItem & { action: Action })[] = [
       { label: "Send request", action: "send", description: `${payload.method} ${payload.path || target.path || "registered route"}` },
       { label: "Method", action: "method", description: payload.method },
       { label: "Path override", action: "path", description: payload.path || "Use registered route" },
-      { label: "Path parameters", action: "pathParams", description: Object.keys(payload.pathParams).join(", ") },
+      { label: "Path parameters", action: "pathParams", description: unknown.length ? `Required: ${unknown.join(", ")}`
+        : Object.keys(payload.pathParams).join(", ") || hints.join(", ") },
       { label: "Query string", action: "query", description: payload.query ? "Set" : undefined },
       { label: "Headers", action: "headers", description: Object.keys(payload.headers).join(", ") },
       { label: "JSON body", action: "body", description: payload.body !== undefined ? "Set" : undefined },
     ];
+    if (unknown.length) {
+      choices.unshift(...choices.splice(3, 1));
+    }
     const choice = await vscode.window.showQuickPick(choices, {
-      title: `Trace Request · ${target.name}`, placeHolder: "Send the request or edit its inputs",
+      title: `Trace Request · ${target.name}`,
+      placeHolder: unknown.length ? `Set ${unknown.join(", ")} or enter a path override` : "Send the request or edit its inputs",
     });
     if (!choice) {
       return undefined;
     }
-    const action = choice.action;
+    const action = choice.action === "send" && unknown.length ? "pathParams" : choice.action;
     if (action === "send") {
       await state.update(key, remember(payload, target));
       return payload;
@@ -180,18 +196,22 @@ export async function promptRequest(
     const initial = action === "path" || action === "query" ? value as string
       : value === undefined ? "" : JSON.stringify(value);
     const input = await vscode.window.showInputBox({
-      title: choice.label,
+      title: action === "pathParams" ? "Path parameters" : choice.label,
       value: initial,
-      placeHolder: action === "pathParams" ? '{"item_id":42}' : action === "query" ? "limit=10&sort=name"
+      placeHolder: action === "pathParams" ? JSON.stringify({ [hints[0] ?? "item_id"]: 42 }) : action === "query" ? "limit=10&sort=name"
         : action === "headers" ? '{"X-Request-ID":"local-trace"}' : undefined,
       validateInput(text) {
         switch (action) {
           case "path":
             return !text || /^\/(?!\/)[^?#\\\s]*$/.test(text) ? undefined : "Enter a local path without a query string or fragment.";
           case "headers":
-            return objectError(text, (item) => typeof item === "string" && !/[\r\n]/.test(item), "Enter header names and string values.");
+            return objectError(text, (item) => typeof item === "string" && !/[\r\n]/.test(item), "Enter header names and string values.")
+              ?? (Object.keys(parseJson(text || "{}") as object).some((key) => !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key))
+                ? "Use valid HTTP header names." : undefined);
           case "pathParams":
-            return objectError(text, (item) => ["string", "number", "boolean"].includes(typeof item), "Enter path parameters as strings, numbers, or booleans.");
+            return objectError(text,
+              (item) => typeof item === "string" || typeof item === "boolean" || (typeof item === "number" && Number.isFinite(item)),
+              "Enter path parameters as strings, numbers, or booleans.");
           case "body":
             if (text.trim()) {
               try {

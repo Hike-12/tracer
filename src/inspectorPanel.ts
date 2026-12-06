@@ -3,7 +3,7 @@ import path from "node:path";
 import * as vscode from "vscode";
 import { exportTraceLogs } from "./exportLogs";
 import { createInspection } from "./inspectionModel";
-import { SourceLocation, TraceStore } from "./traceStore";
+import { normalizedFilePath, SourceLocation, TraceStore } from "./traceStore";
 
 export function inspectorHtml(script: string, styles: string, source: string, nonce: string): string {
   return `<!DOCTYPE html>
@@ -59,6 +59,7 @@ export function inspectorHtml(script: string, styles: string, source: string, no
         <button id="hop-tab" role="tab" aria-selected="true" aria-controls="details">Hops</button>
         <button id="sql-tab" role="tab" aria-selected="false" aria-controls="details" tabindex="-1">SQL <span id="sql-count"></span></button>
         <button id="exception-tab" role="tab" aria-selected="false" aria-controls="details" tabindex="-1">Exception</button>
+        <button id="response-tab" role="tab" aria-selected="false" aria-controls="details" tabindex="-1" hidden>Response</button>
       </div>
       <div id="details" class="details" role="tabpanel" aria-labelledby="hop-tab" tabindex="0"></div>
     </aside>
@@ -74,12 +75,17 @@ export class InspectorPanel implements vscode.Disposable {
   private includePackages = false;
   private lastPayload?: ReturnType<typeof createInspection>;
   private revision = 0;
+  private preferredTab?: "response";
 
   constructor(private readonly extensionUri: vscode.Uri, private readonly store: TraceStore) {}
 
-  show(): void {
+  show(preferredTab?: "response"): void {
+    this.preferredTab = preferredTab;
     if (this.panel) {
-      this.panel.reveal(vscode.ViewColumn.Beside);
+      this.panel.reveal();
+      if (preferredTab) {
+        this.refresh();
+      }
       return;
     }
     const media = vscode.Uri.joinPath(this.extensionUri, "media");
@@ -116,7 +122,9 @@ export class InspectorPanel implements vscode.Disposable {
     this.lastPayload = data && createInspection(data.run, data.trace, this.includePackages);
     void this.panel.webview.postMessage({
       type: "snapshot", model: this.lastPayload, revision: ++this.revision, includePackages: this.includePackages,
+      preferredTab: this.preferredTab,
     });
+    this.preferredTab = undefined;
   }
 
   private async handle(message: Record<string, unknown>): Promise<void> {
@@ -164,10 +172,17 @@ export class InspectorPanel implements vscode.Disposable {
       if (location && path.isAbsolute(location.file)) {
         const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(location.file));
         if (location.line > 0 && location.line <= doc.lineCount) {
-          const editor = await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.One, preview: true });
+          const target = normalizedFilePath(doc.uri.fsPath);
+          const visible = vscode.window.visibleTextEditors.find((editor) =>
+            editor.document.uri.scheme === "file" && normalizedFilePath(editor.document.uri.fsPath) === target);
           const position = new vscode.Position(location.line - 1, 0);
-          editor.selection = new vscode.Selection(position, position);
-          editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+          const selection = new vscode.Range(position, position);
+          const editor = await vscode.window.showTextDocument(doc, {
+            viewColumn: visible?.viewColumn ?? vscode.ViewColumn.One,
+            preview: visible ? undefined : true,
+            selection,
+          });
+          editor.revealRange(selection, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
         }
       }
     }
