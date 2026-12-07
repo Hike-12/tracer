@@ -17,12 +17,12 @@ code --install-extension inlinetrace-0.1.0.vsix
 code --list-extensions --show-versions
 ```
 
-Look for `hike-12.inlinetrace@0.1.0`. You can also run **Extensions: Install from VSIX...** from the Command Palette and select the file. On a managed laptop, use your organization's approved installation process if VS Code blocks the package.
+Look for `aliqyaan.inlinetrace@0.1.0`. You can also run **Extensions: Install from VSIX...** from the Command Palette and select the file. On a managed laptop, use your organization's approved installation process if VS Code blocks the package.
 
 ## Visual Studio Marketplace
 
 1. Sign in to [Marketplace publisher management](https://marketplace.visualstudio.com/manage/publishers/) with your Microsoft account.
-2. Choose **Create publisher**. Set the display name you want and use `Hike-12` as the publisher ID if it is available to your account. If you use a different ID, update `publisher` in `package.json` and rebuild. The publisher ID is part of the extension's installed ID.
+2. Open the `Aliqyaan` publisher. If you still need to register it, choose **Create publisher** and enter `Aliqyaan` as the publisher ID. The publisher ID is part of the extension's installed ID.
 
 ### Publish through GitHub Actions
 
@@ -42,7 +42,7 @@ Microsoft's Azure DevOps retirement notice lists **January 27, 2027** as the shu
 4. Run the login command below and paste the PAT at its prompt. Publish the verified package from the repository root.
 
 ```sh
-npx @vscode/vsce login Hike-12
+npx @vscode/vsce login Aliqyaan
 npx @vscode/vsce publish --packagePath inlinetrace-0.1.0.vsix
 ```
 
@@ -55,7 +55,7 @@ Check the version in publisher management after the upload. Use the publisher ID
 3. Create the namespace for your first release, then publish the verified package.
 
 ```sh
-npx ovsx create-namespace Hike-12
+npx ovsx create-namespace Aliqyaan
 npx ovsx publish inlinetrace-0.1.0.vsix
 ```
 

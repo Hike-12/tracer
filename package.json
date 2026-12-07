@@ -3,7 +3,7 @@
   "displayName": "InlineTrace",
   "description": "See Python, JavaScript, and TypeScript runtime values beside your code.",
   "version": "0.1.0",
-  "publisher": "Hike-12",
+  "publisher": "Aliqyaan",
   "license": "MIT",
   "icon": "media/icon.png",
   "engines": { "vscode": "^1.100.0" },
