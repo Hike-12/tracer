@@ -7,7 +7,7 @@ See what your Python, JavaScript, and TypeScript code did on each line. InlineTr
 Use VS Code 1.100 or newer. Open the Command Palette and choose **Extensions: Install from VSIX...**, or run this command from the folder containing the package.
 
 ```sh
-code --install-extension inlinetrace-0.3.0.vsix
+code --install-extension inlinetrace-0.3.1.vsix
 ```
 
 Python tracing uses the selected Python interpreter. JavaScript and TypeScript tracing require Node.js 22.15 or newer on your PATH. Set `inlinetrace.nodePath` if VS Code needs a specific Node executable.
@@ -20,6 +20,8 @@ Python tracing uses the selected Python interpreter. JavaScript and TypeScript t
 4. **Pause capture** keeps the server running. **Resume capture** records new requests. Stop the server from its terminal when you're done.
 
 InlineTrace keeps the latest 100 finished requests in VS Code's local workspace storage. Delete a request with its row's delete button, use **Clear** to empty the list, or export the selected request as Markdown with **Export Trace Logs**. The timeline marks requests that exceed the capture limit.
+
+After a source file changes, the saved timeline remains available. Run the request again to get inline values and source links for the current file.
 
 ## Trace a file
 
