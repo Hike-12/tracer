@@ -18,3 +18,13 @@ async def lookup(item_id: int, payload: dict, limit: int, authorization: str = H
 @router.get("/failure")
 async def broken_order():
     return reject_order(42)
+
+
+@router.get("/overlap/{item_id}")
+async def overlap(item_id: int):
+    import asyncio
+    from starlette.concurrency import run_in_threadpool
+
+    await asyncio.sleep(0.04)
+    item = await run_in_threadpool(get_item, item_id, 1)
+    return {"item": item}

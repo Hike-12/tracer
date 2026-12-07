@@ -83,8 +83,8 @@ class Trace:
         self.secrets = set()
         self.last_publish = 0.0
         self.lock = threading.RLock()
+        self.file_for = lru_cache(maxsize=4096)(self.file_for)
 
-    @lru_cache(maxsize=4096)
     def file_for(self, filename):
         if not filename or filename.startswith("<"):
             return None
@@ -190,6 +190,18 @@ class Trace:
             frame = frame.f_back
         return None
 
+    def snapshot(self, outcome, now):
+        snapshot = {"files": self.files, "outcome": outcome, "sql": self.queries,
+                    "queryCount": self.query_count, "queryDurationMs": self.query_duration,
+                    "durationMs": (now - self.started) * 1000}
+        if self.result is not None:
+            snapshot["result"] = self.result
+        if self.error is not None:
+            snapshot["error"] = self.error
+        if self.failure is not None and (outcome == "error" or (self.result or {}).get("status", 0) >= 500):
+            snapshot["failure"] = self.failure
+        return snapshot
+
     def publish(self, outcome="running"):
         now = time.perf_counter()
         if outcome == "running" and now - self.last_publish < 0.15:
@@ -198,15 +210,7 @@ class Trace:
             if outcome == "running" and now - self.last_publish < 0.15:
                 return
             self.last_publish = now
-            snapshot = {"files": self.files, "outcome": outcome, "sql": self.queries,
-                        "queryCount": self.query_count, "queryDurationMs": self.query_duration,
-                        "durationMs": (now - self.started) * 1000}
-            if self.result is not None:
-                snapshot["result"] = self.result
-            if self.error is not None:
-                snapshot["error"] = self.error
-            if self.failure is not None and (outcome == "error" or (self.result or {}).get("status", 0) >= 500):
-                snapshot["failure"] = self.failure
+            snapshot = self.snapshot(outcome, now)
             payload = json.dumps(snapshot, ensure_ascii=True, separators=(",", ":"))
             self.output.write(self.prefix + payload + "\n")
             self.output.flush()
