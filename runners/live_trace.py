@@ -9,6 +9,7 @@ import threading
 import time
 from types import GetSetDescriptorType
 import uuid
+from importlib.machinery import PathFinder
 from urllib.parse import parse_qsl
 
 from api_trace import remember_json_secrets, response_preview
@@ -308,28 +309,73 @@ def wrap_wsgi(app, options):
     return traced
 
 
-def install(options):
-    framework = options["framework"]
-    if framework == "uvicorn":
-        from uvicorn import Config
+class ServerLoader:
+    def __init__(self, loader, configure):
+        self.loader = loader
+        self.configure = configure
 
-        load = Config.load
+    def create_module(self, spec):
+        return self.loader.create_module(spec)
+
+    def exec_module(self, module):
+        self.loader.exec_module(module)
+        self.configure(module)
+
+    def __getattr__(self, name):
+        return getattr(self.loader, name)
+
+
+class ServerImports:
+    def __init__(self, options):
+        self.options = options
+        self.enabled = False
+        self.adapters = {
+            "uvicorn.config": self.uvicorn,
+            "flask.app": self.flask,
+            "django.core.handlers.wsgi": self.django,
+        }
+
+    def find_spec(self, fullname, paths, target=None):
+        adapter = self.adapters.get(fullname)
+        if adapter is None:
+            return None
+        spec = PathFinder.find_spec(fullname, paths, target)
+        if spec is not None and spec.loader is not None:
+            def configure(module):
+                adapter(module)
+                self.enable()
+
+            spec.loader = ServerLoader(spec.loader, configure)
+        return spec
+
+    def enable(self):
+        if self.enabled:
+            return
+        self.enabled = True
+        wrap_sqlite(SqlContext())
+        threading.settrace(trace_event)
+        threading.setprofile(profile_event)
+        sys.settrace(trace_event)
+        sys.setprofile(profile_event)
+
+    def uvicorn(self, module):
+        load = module.Config.load
 
         def traced_load(config):
             load(config)
-            config.loaded_app = wrap_asgi(config.loaded_app, options)
+            config.loaded_app = wrap_asgi(config.loaded_app, self.options)
 
-        Config.load = traced_load
-    elif framework == "django":
-        from django.core.handlers.wsgi import WSGIHandler
-        WSGIHandler.__call__ = wrap_wsgi(WSGIHandler.__call__, options)
-    elif framework == "flask":
-        from flask import Flask
-        Flask.wsgi_app = wrap_wsgi(Flask.wsgi_app, options)
-    else:
-        raise ValueError("Unknown server framework: " + framework)
-    wrap_sqlite(SqlContext())
-    threading.settrace(trace_event)
-    threading.setprofile(profile_event)
-    sys.settrace(trace_event)
-    sys.setprofile(profile_event)
+        module.Config.load = traced_load
+
+    def flask(self, module):
+        flask = module.Flask
+        flask.wsgi_app = wrap_wsgi(flask.wsgi_app, self.options)
+
+    def django(self, module):
+        handler = module.WSGIHandler
+        handler.__call__ = wrap_wsgi(handler.__call__, self.options)
+
+
+def install(options):
+    # Leave framework imports to the application, including when its entry point is a script.
+    sys.meta_path.insert(0, ServerImports(options))

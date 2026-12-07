@@ -29,25 +29,19 @@ async function until(check, explanation) {
   throw new Error(explanation);
 }
 
-async function launch(t, group, framework, command) {
+async function launch(t, group, command) {
   const root = path.join(__dirname, "fixtures", group);
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "inlinetrace-test-"));
   const port = await availablePort();
   const marker = path.join(directory, "capture");
   await fs.writeFile(marker, "initial");
-  await fs.writeFile(path.join(directory, "sitecustomize.py"), [
-    "import json, os, sys",
-    "sys.path.insert(0, os.environ['INLINETRACE_RUNNERS'])",
-    "from live_trace import install",
-    "install(json.loads(os.environ['INLINETRACE_LIVE']))",
-    "sys.path.remove(os.environ['INLINETRACE_RUNNERS'])",
-  ].join("\n"));
+  await fs.copyFile(path.join(runners, "live_site.py"), path.join(directory, "sitecustomize.py"));
   const server = spawn(python, ["-B", "-u", ...command(port)], {
     cwd: root,
     env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1",
       PYTHONPATH: [directory, root, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
       INLINETRACE_RUNNERS: runners,
-      INLINETRACE_LIVE: JSON.stringify({ directory, roots: [root], includeLibraries: false, framework }) },
+      INLINETRACE_LIVE: JSON.stringify({ directory, roots: [root], includeLibraries: false }) },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let logs = "";
@@ -62,7 +56,7 @@ async function launch(t, group, framework, command) {
     const socket = net.connect(port, "127.0.0.1");
     socket.once("connect", () => { socket.end(); resolve(true); });
     socket.once("error", () => resolve(false));
-  }), `${framework} did not start`).catch((error) => { throw new Error(`${error.message}\n${logs}`); });
+  }), `${group} did not start`).catch((error) => { throw new Error(`${error.message}\n${logs}`); });
   const traces = async () => Promise.all((await fs.readdir(directory)).filter((name) => name.endsWith(".json"))
     .map(async (name) => JSON.parse(await fs.readFile(path.join(directory, name), "utf8")).snapshot));
   return {
@@ -87,7 +81,7 @@ function order(trace, names) {
 }
 
 test("FastAPI live capture handles overlapping HTTP requests, worker threads, and pause", async (t) => {
-  const server = await launch(t, "fastapi", "uvicorn", (port) => ["-m", "uvicorn", "main:app", "--port", String(port)]);
+  const server = await launch(t, "fastapi", (port) => ["-m", "uvicorn", "main:app", "--port", String(port)]);
   const responses = await Promise.all([20, 31].map((id) => server.request(`/api/items/overlap/${id}`)));
   assert.deepEqual(await Promise.all(responses.map((response) => response.json())), [{ item: 42 }, { item: 64 }]);
   const records = await server.wait(2);
@@ -117,8 +111,17 @@ test("FastAPI live capture handles overlapping HTTP requests, worker threads, an
   assert(failure.steps.some((step) => step.exception?.includes("Cannot load order 42")));
 });
 
+test("A Python launcher script can call uvicorn.run without declaring its framework", async (t) => {
+  const server = await launch(t, "fastapi", (port) => ["start_market_dashboard.py", String(port)]);
+  const response = await server.request("/api/items/overlap/20");
+  assert.equal(response.status, 200);
+  const [trace] = await server.wait(1);
+  order(trace, ["overlap", "get_item", "fetch"]);
+  assert.deepEqual(JSON.parse(trace.result.bodyPreview), { item: 42 });
+});
+
 test("Flask live capture records a real blueprint PATCH across files", async (t) => {
-  const server = await launch(t, "flask", "flask", (port) =>
+  const server = await launch(t, "flask", (port) =>
     ["-m", "flask", "--app", "app:create_app()", "run", "--port", String(port)]);
   const response = await server.request("/v1/widgets/19?tag=live", { method: "PATCH",
     headers: { "Content-Type": "application/json", "X-Fixture": "live" }, body: '{"bonus":3}' });
@@ -130,7 +133,7 @@ test("Flask live capture records a real blueprint PATCH across files", async (t)
 });
 
 test("Django runserver records the view, service, SQL, and repository", async (t) => {
-  const server = await launch(t, "django", "django", (port) =>
+  const server = await launch(t, "django", (port) =>
     ["manage.py", "runserver", `127.0.0.1:${port}`, "--noreload"]);
   const response = await server.request("/api/widgets/21/?limit=21");
   assert.equal(response.status, 200);
