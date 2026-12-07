@@ -1,5 +1,6 @@
 import mermaid from "mermaid";
 import type { InspectorModel } from "../src/inspectionModel.js";
+import type { LiveRequestView } from "../src/liveRequests.js";
 import type { TraceFailure, ValueTrace } from "../src/traceStore.js";
 import "./inspector.css";
 
@@ -12,7 +13,7 @@ const diagram = element("diagram");
 const feedback = element("feedback");
 const details = element("details");
 const empty = element("empty");
-const tabs = ["hop", "sql", "exception", "response"] as const;
+const tabs = ["hop", "timeline", "sql", "exception", "response"] as const;
 type Tab = typeof tabs[number];
 
 let model: InspectorModel | undefined;
@@ -97,7 +98,7 @@ function showException(failure?: TraceFailure, selectedHop = false): void {
 function drawDetails(): void {
   details.replaceChildren();
   const hop = model?.hops.find((item) => (item.id ?? item.index) === selected);
-  button("all-hops").hidden = selected === undefined || active === "exception" || active === "response";
+  button("all-hops").hidden = selected === undefined || (active !== "hop" && active !== "sql");
   button("all-hops").textContent = active === "sql" ? "All SQL" : "All hops";
   if (active === "response" && model?.response) {
     const response = section(model.status);
@@ -112,6 +113,28 @@ function drawDetails(): void {
     } else {
       response.append(node("p", "Empty response body.", "caption"));
     }
+  } else if (active === "timeline") {
+    const steps = model?.steps ?? [];
+    if (!steps.length) details.append(node("p", "No workspace code ran for this request.", "empty"));
+    if (model?.stepsTruncated) details.append(node("p", "This request exceeded the timeline capture limit.", "empty"));
+    const rows = document.createDocumentFragment();
+    for (const [index, step] of steps.entries()) {
+      const entry = node("details", undefined, "timeline-step");
+      const summary = node("summary");
+      const title = step.kind === "line" ? "Line" : step.kind === "call" ? `Enter ${step.func}` : `Return from ${step.func}`;
+      summary.append(node("span", title), node("span", `${pathName(step.file)}:${step.line}`, "caption"));
+      const content = node("div", undefined, "timeline-content");
+      content.append(sourceButton("Open source", () => jump("step", index)));
+      if (step.exception) content.append(node("p", step.exception, "trace-error"));
+      if (Object.keys(step.values ?? {}).length) {
+        values(content, step.values);
+      } else {
+        content.append(node("p", step.kind === "line" ? "No local changes." : "No values captured.", "caption"));
+      }
+      entry.append(summary, content);
+      rows.append(entry);
+    }
+    details.append(rows);
   } else if (active === "exception") {
     showException(model?.failure);
   } else if (active === "sql") {
@@ -135,7 +158,8 @@ function drawDetails(): void {
       sourceButton(`Caller · ${pathName(hop.callerFile)}:${hop.callerLine}`, () => jump("hop", hop.index, "caller")),
       sourceButton(`Callee · ${pathName(hop.calleeFile)}:${hop.calleeLine}`, () => jump("hop", hop.index)),
     );
-    values(section("Locals"), hop.locals);
+    values(section("Arguments"), hop.argsSummary);
+    values(section("Locals at exit"), hop.locals);
     if (hop.returnSummary) section("Return value").append(node("pre", hop.returnSummary.preview));
     const queryCount = model?.sql.filter((query) => query.hopId === hop.id).length ?? 0;
     if (queryCount) section("SQL").append(sourceButton(`${queryCount} ${queryCount === 1 ? "query" : "queries"} in this call`, () => selectTab("sql")));
@@ -277,7 +301,9 @@ function fitDiagram(minimum = .35): void {
 }
 
 function snapshot(incoming?: InspectorModel, preferredTab?: Tab): void {
-  if (model?.runId !== incoming?.runId) {
+  const newRun = model?.runId !== incoming?.runId;
+  const stableTimeline = !newRun && active === "timeline" && model?.steps?.length === incoming?.steps?.length;
+  if (newRun) {
     selected = undefined;
     renderedSource = "";
     pendingSource = "";
@@ -286,6 +312,7 @@ function snapshot(incoming?: InspectorModel, preferredTab?: Tab): void {
   }
   model = incoming;
   button("response-tab").hidden = !model?.response;
+  button("timeline-tab").hidden = !model?.steps;
   element("target").textContent = model?.target ?? "No trace yet";
   element("status").textContent = model?.status ?? "Not run";
   element("status").dataset.outcome = model?.outcome ?? "";
@@ -313,13 +340,63 @@ function snapshot(incoming?: InspectorModel, preferredTab?: Tab): void {
   }
   if (preferredTab === "response" && model?.response) {
     selectTab("response", true);
-  } else if (active === "response" && !model?.response) {
+  } else if (newRun && model?.steps) {
+    selectTab("timeline");
+  } else if ((active === "response" && !model?.response) || (active === "timeline" && !model?.steps)) {
     selectTab("hop");
-  } else {
+  } else if (!stableTimeline) {
     drawDetails();
   }
 }
 
+let visibleHistory = "";
+
+function requestHistory(live?: LiveRequestView): void {
+  if (!live) return;
+  const { history, state } = live;
+  const labels = {
+    stopped: ["Server stopped", "Start capture"],
+    starting: ["Starting local server", "Starting"],
+    on: ["Recording local requests", "Pause capture"],
+    off: ["Capture paused", "Resume capture"],
+  };
+  element("live-state").textContent = live.error ?? labels[state][0];
+  button("live-toggle").textContent = labels[state][1];
+  button("live-toggle").disabled = state === "starting";
+  button("clear-history").disabled = !history.length;
+  element("request-count").textContent = history.length ? String(history.length) : "";
+  const key = JSON.stringify([history.map(({ id }) => id), model?.runId, state]);
+  if (visibleHistory === key) return;
+  visibleHistory = key;
+  const list = element("request-list");
+  list.replaceChildren();
+  if (!history.length) {
+    list.append(node("p", state === "on" ? "Send a request from Postman." :
+      "Start capture to record requests from your local server.", "empty"));
+  }
+  for (const row of history) {
+    const entry = node("div", undefined, "request-entry");
+    const open = node("button", undefined, "request-open");
+    open.setAttribute("aria-pressed", String(model?.runId === row.id));
+    open.append(node("span", `${row.method} ${row.path}`, "request-target"));
+    const info = node("span", undefined, "request-meta");
+    const status = node("span", row.status ? String(row.status) : "No response");
+    if (row.status >= 400) status.className = "trace-error";
+    info.append(status, node("span", `${row.durationMs.toFixed(1)} ms`),
+      node("time", new Date(row.receivedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })));
+    open.append(info);
+    open.onclick = () => send("select-request", { id: row.id });
+    const remove = node("button", "×", "request-remove");
+    remove.setAttribute("aria-label", `Delete ${row.method} ${row.path}`);
+    remove.title = "Delete request";
+    remove.onclick = () => send("delete-request", { id: row.id });
+    entry.append(open, remove);
+    list.append(entry);
+  }
+}
+
+button("live-toggle").onclick = () => send("toggle-live");
+button("clear-history").onclick = () => send("clear-history");
 button("workspace").onclick = () => send("scope", { includePackages: false });
 button("packages").onclick = () => send("scope", { includePackages: true });
 button("copy").onclick = () => send("copy");
@@ -374,6 +451,7 @@ window.addEventListener("message", (event) => {
     revision = event.data.revision;
     scope = event.data.includePackages;
     snapshot(event.data.model, event.data.preferredTab);
+    requestHistory(event.data.live);
   } else if (event.data?.type === "notice") {
     notice(event.data.message);
   }

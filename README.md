@@ -7,10 +7,19 @@ See what your Python, JavaScript, and TypeScript code did on each line. InlineTr
 Use VS Code 1.100 or newer. Open the Command Palette and choose **Extensions: Install from VSIX...**, or run this command from the folder containing the package.
 
 ```sh
-code --install-extension inlinetrace-0.1.0.vsix
+code --install-extension inlinetrace-0.2.0.vsix
 ```
 
 Python tracing uses the selected Python interpreter. JavaScript and TypeScript tracing require Node.js 22.15 or newer on your PATH. Set `inlinetrace.nodePath` if VS Code needs a specific Node executable.
+
+## Trace requests from Postman
+
+1. Open **InlineTrace: Open Flow Inspector** and click **Start capture**. Use **Python: Select Interpreter** to select the environment that contains the server's dependencies.
+2. Enter your usual Python server command. For example, use `uvicorn main:app --reload`, `flask --app app run`, or `python manage.py runserver`. InlineTrace remembers the command. Use **InlineTrace: Change Server Command** to edit it for the next launch.
+3. Send requests to the server's local address from Postman. Finished requests appear in **Requests**. Click one to see the ordered **Timeline**, including input values, line changes, returns, and source links. **Response**, **SQL**, and **Exception** show details for the selected request.
+4. **Pause capture** keeps the server running. **Resume capture** records new requests. Stop the server from its VS Code task terminal when you're done.
+
+InlineTrace keeps the latest 100 finished requests in VS Code's local workspace storage. Delete a request with its row's delete button, use **Clear** to empty the list, or export the selected request as Markdown with **Export Trace Logs**. The timeline marks requests that exceed the capture limit.
 
 ## Trace a file
 

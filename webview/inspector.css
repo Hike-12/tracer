@@ -33,6 +33,15 @@ button:disabled { color: var(--vscode-disabledForeground); cursor: default; }
 button:not(:disabled):hover { background: var(--hover); }
 :focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 .header { border-bottom: 1px solid var(--border); }
+.live-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.live-bar button { min-height: 44px; }
 .summary { display: flex; justify-content: space-between; gap: 18px 28px; align-items: end; padding: 17px 20px 15px; flex-wrap: wrap; }
 .target { min-width: 0; flex: 1 1 235px; }
 .eyebrow, dt, .caption { color: var(--muted); font-size: 11px; font-weight: 600; }
@@ -52,9 +61,23 @@ h1 { font: 600 21px/1.35 var(--vscode-editor-font-family); overflow-wrap: anywhe
 }
 .primary:not(:disabled) { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
 .primary:not(:disabled):hover { background: var(--vscode-button-hoverBackground); }
-.layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(270px, 318px); min-height: 0; }
+.layout { display: grid; grid-template-columns: minmax(172px, 215px) minmax(0, 1fr) minmax(270px, 318px); min-height: 0; }
+.history { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; border-right: 1px solid var(--border); }
+.request-list { overflow: auto; }
+.request-entry { display: grid; grid-template-columns: minmax(0, 1fr) 44px; border-bottom: 1px solid var(--border); }
+.request-open { text-align: left; min-height: 52px; min-width: 0; }
+.request-open[aria-pressed="true"] { background: var(--selected); border-left-color: var(--link); }
+.request-target { display: block; overflow: hidden; text-overflow: ellipsis; }
+.request-meta { display: flex; gap: 7px; color: var(--muted); font-size: 11px; font-family: var(--vscode-editor-font-family); }
+.request-remove { padding: 0; font-size: 17px; color: var(--muted); min-height: 44px; }
+.timeline-step { border-bottom: 1px solid var(--border); }
+.timeline-step summary { min-height: 44px; padding: 8px 12px; cursor: pointer; overflow-wrap: anywhere; }
+.timeline-step summary:hover, .timeline-step[open] summary { background: var(--hover); }
+.timeline-step summary .caption { display: block; margin-inline-start: 16px; }
+.timeline-content { padding: 0 14px 10px; }
+.trace-error { color: var(--vscode-errorForeground); }
 .canvas, .drawer { min-width: 0; min-height: 0; }
-.canvas { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.canvas { display: grid; grid-template-rows: auto minmax(0, 1fr); }
 .section-bar { border-bottom: 1px solid var(--border); }
 h2 { font-size: 13px; font-weight: 650; }
 .count { margin-left: 7px; color: var(--muted); font-family: var(--vscode-editor-font-family); font-weight: normal; }
@@ -94,8 +117,16 @@ h2 { font-size: 13px; font-weight: 650; }
 pre { font: 12px/1.55 var(--vscode-editor-font-family); white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 5px; }
 .details .empty { padding: 14px; }
 
-@media (max-width: 690px) {
-  .layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(112px, 1fr) minmax(140px, .75fr); }
+@media (max-width: 950px) {
+  .layout { grid-template-columns: minmax(0, 1fr) minmax(240px, 318px); grid-template-rows: minmax(70px, 145px) minmax(0, 1fr); }
+  .history { grid-column: 1 / -1; border-right: 0; border-bottom: 1px solid var(--border); }
+}
+@media (max-width: 600px) {
+  body { height: 100dvh; overflow: auto; grid-template-rows: auto minmax(590px, 1fr); }
+  body:has(#timeline-tab[aria-selected="true"]) { grid-template-rows: auto minmax(390px, 1fr); }
+  .layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(120px, .7fr) minmax(160px, .8fr) minmax(250px, 1.5fr); }
+  .layout:has(#timeline-tab[aria-selected="true"]) { grid-template-rows: minmax(110px, .45fr) minmax(260px, 1fr); }
+  .layout:has(#timeline-tab[aria-selected="true"]) .canvas { display: none; }
   .drawer { border-left: 0; border-top: 1px solid var(--border); }
   .summary { padding: 12px 14px; }
 }

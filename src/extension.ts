@@ -5,6 +5,7 @@ import { promptRequest, registerCodeLens, RequestPayload, TraceTarget } from "./
 import { createDecorations } from "./decorations";
 import { exportTraceLogs } from "./exportLogs";
 import { InspectorPanel } from "./inspectorPanel";
+import { LiveRequests, RequestRecord } from "./liveRequests";
 import { resolvePython } from "./pythonEnvironment";
 import { runTrace } from "./runnerProcess";
 import { normalizedFilePath, summarizeResult, TraceStore } from "./traceStore";
@@ -13,7 +14,6 @@ const selector = ["python", "javascript", "typescript"].map((language) => ({ lan
 
 export function activate(context: vscode.ExtensionContext): void {
   const store = new TraceStore();
-  const inspector = new InspectorPanel(context.extensionUri, store);
   const decorations = createDecorations(store, selector);
   const status = vscode.window.createStatusBarItem("inlinetrace.status", vscode.StatusBarAlignment.Left, 40);
   const flowStatus = vscode.window.createStatusBarItem("inlinetrace.flow", vscode.StatusBarAlignment.Left, 39);
@@ -30,26 +30,64 @@ export function activate(context: vscode.ExtensionContext): void {
   status.command = "inlinetrace.toggle";
   let enabled = context.workspaceState.get("enabled", true);
   let run: AbortController | undefined;
+  let pinnedRequest: string | undefined;
+  let liveRun: string | undefined;
   const edited = new Set<string>();
+  const live = new LiveRequests(context, (record) => {
+    if (record && !pinnedRequest && !run) {
+      showRequest(record);
+    } else if (liveRun && !live.view.history.some((row) => row.id === liveRun)) {
+      pinnedRequest = liveRun = undefined;
+      store.clear();
+      decorations.reset();
+    }
+    refresh();
+  });
+  const inspector = new InspectorPanel(context.extensionUri, store, live, async (id) => {
+    const record = await live.read(id);
+    if (!record) return;
+    pinnedRequest = id;
+    showRequest(record);
+    refresh();
+  });
+
+  function showRequest(record: RequestRecord): void {
+    run?.abort();
+    run = undefined;
+    liveRun = record.run.id;
+    decorations.reset();
+    edited.clear();
+    store.begin(record.run);
+    const dirty = new Set(vscode.workspace.textDocuments.filter((doc) => doc.isDirty && doc.uri.scheme === "file")
+      .map((doc) => normalizedFilePath(doc.uri.fsPath)));
+    store.replace(record.trace, dirty);
+  }
 
   function supports(document: vscode.TextDocument | undefined): document is vscode.TextDocument {
     return !!document && vscode.languages.match(selector, document) > 0;
   }
 
   function refresh(): void {
-    status.text = `InlineTrace: ${enabled ? (run ? "Running" : "Ready") : "Off"}`;
-    status.tooltip = enabled ? "Turn InlineTrace off" : "Turn InlineTrace on";
+    const liveState = live.view.state;
+    const hasServer = liveState === "on" || liveState === "off";
+    status.text = `InlineTrace: ${hasServer ? liveState === "on" ? "Recording" : "Paused" :
+      enabled ? run ? "Running" : "Ready" : "Off"}`;
+    status.command = hasServer ? "inlinetrace.toggleLive" : "inlinetrace.toggle";
+    status.tooltip = hasServer ? "Toggle live request capture" : enabled ? "Turn InlineTrace off" : "Turn InlineTrace on";
     status.accessibilityInformation = { label: status.text };
-    if (run || supports(vscode.window.activeTextEditor?.document)) {
+    if (run || hasServer || supports(vscode.window.activeTextEditor?.document)) {
       status.show();
     } else {
       status.hide();
     }
-    if (store.run) {
+    if (store.run || live.view.history.length || vscode.workspace.workspaceFolders?.length) {
       flowStatus.show();
-      exportStatus.show();
     } else {
       flowStatus.hide();
+    }
+    if (store.run) {
+      exportStatus.show();
+    } else {
       exportStatus.hide();
     }
     void vscode.commands.executeCommand("setContext", "inlinetrace.hasTraces", !!store.run);
@@ -60,6 +98,7 @@ export function activate(context: vscode.ExtensionContext): void {
   function clear(): void {
     run?.abort();
     run = undefined;
+    pinnedRequest = liveRun = undefined;
     store.clear();
     decorations.reset();
     edited.clear();
@@ -77,6 +116,7 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
     run?.abort();
+    pinnedRequest = liveRun = undefined;
     const current = new AbortController();
     run = current;
     decorations.reset();
@@ -164,6 +204,7 @@ export function activate(context: vscode.ExtensionContext): void {
     flowStatus,
     exportStatus,
     inspector,
+    live,
     ...decorations.disposables,
     { dispose: () => run?.abort() },
     registerCodeLens(context),
@@ -189,6 +230,11 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand("inlinetrace.runFile", () => trace(vscode.window.activeTextEditor?.document, true)),
     vscode.commands.registerCommand("inlinetrace.openInspector", () => inspector.show()),
+    vscode.commands.registerCommand("inlinetrace.toggleLive", async () => {
+      inspector.show();
+      await live.toggle();
+    }),
+    vscode.commands.registerCommand("inlinetrace.changeServerCommand", () => live.changeCommand()),
     vscode.commands.registerCommand("inlinetrace.exportLogs", () => {
       const data = store.inspection();
       if (data) {

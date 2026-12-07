@@ -3,6 +3,7 @@ import path from "node:path";
 import * as vscode from "vscode";
 import { exportTraceLogs } from "./exportLogs";
 import { createInspection } from "./inspectionModel";
+import type { LiveRequests } from "./liveRequests";
 import { normalizedFilePath, SourceLocation, TraceStore } from "./traceStore";
 
 export function inspectorHtml(script: string, styles: string, source: string, nonce: string): string {
@@ -17,6 +18,10 @@ export function inspectorHtml(script: string, styles: string, source: string, no
 </head>
 <body>
   <header class="header">
+    <div class="live-bar">
+      <span id="live-state" role="status">Server stopped</span>
+      <button id="live-toggle" class="primary" disabled>Start capture</button>
+    </div>
     <div class="summary">
       <div class="target"><span class="eyebrow">Flow Inspector</span><h1 id="target">No trace yet</h1></div>
       <dl class="metrics">
@@ -35,8 +40,14 @@ export function inspectorHtml(script: string, styles: string, source: string, no
         <button id="export" class="primary" disabled>Export Trace Logs</button>
       </div>
     </div>
+    <p id="feedback" class="feedback" role="status" hidden></p>
   </header>
   <main class="layout">
+    <aside class="history" aria-label="Local request history">
+      <div class="section-bar"><h2>Requests <span id="request-count" class="count"></span></h2>
+        <button id="clear-history" disabled>Clear</button></div>
+      <div id="request-list" class="request-list"></div>
+    </aside>
     <section class="canvas" aria-label="Call sequence">
       <div class="section-bar">
         <h2>Call sequence <span id="hop-count" class="count"></span></h2>
@@ -51,12 +62,12 @@ export function inspectorHtml(script: string, styles: string, source: string, no
         <p id="empty" class="empty">Run a file, request, or test to see its calls here.</p>
         <div id="diagram" hidden></div>
       </div>
-      <p id="feedback" class="feedback" role="status" hidden></p>
     </section>
     <aside class="drawer" aria-label="Trace details">
       <div class="section-bar"><h2>Trace details</h2><button id="all-hops" hidden>All hops</button></div>
       <div class="segment tabs" role="tablist" aria-label="Trace details">
         <button id="hop-tab" role="tab" aria-selected="true" aria-controls="details">Hops</button>
+        <button id="timeline-tab" role="tab" aria-selected="false" aria-controls="details" tabindex="-1" hidden>Timeline</button>
         <button id="sql-tab" role="tab" aria-selected="false" aria-controls="details" tabindex="-1">SQL <span id="sql-count"></span></button>
         <button id="exception-tab" role="tab" aria-selected="false" aria-controls="details" tabindex="-1">Exception</button>
         <button id="response-tab" role="tab" aria-selected="false" aria-controls="details" tabindex="-1" hidden>Response</button>
@@ -77,7 +88,8 @@ export class InspectorPanel implements vscode.Disposable {
   private revision = 0;
   private preferredTab?: "response";
 
-  constructor(private readonly extensionUri: vscode.Uri, private readonly store: TraceStore) {}
+  constructor(private readonly extensionUri: vscode.Uri, private readonly store: TraceStore,
+    private readonly live: LiveRequests, private readonly selectRequest: (id: string) => Promise<void>) {}
 
   show(preferredTab?: "response"): void {
     this.preferredTab = preferredTab;
@@ -123,6 +135,7 @@ export class InspectorPanel implements vscode.Disposable {
     void this.panel.webview.postMessage({
       type: "snapshot", model: this.lastPayload, revision: ++this.revision, includePackages: this.includePackages,
       preferredTab: this.preferredTab,
+      live: this.live.view,
     });
     this.preferredTab = undefined;
   }
@@ -139,6 +152,20 @@ export class InspectorPanel implements vscode.Disposable {
           this.refresh();
         }
         return;
+      case "toggle-live":
+        await this.live.toggle();
+        return;
+      case "select-request":
+        if (typeof message.id === "string") await this.selectRequest(message.id);
+        return;
+      case "delete-request":
+        if (typeof message.id === "string") await this.live.remove(message.id);
+        return;
+      case "clear-history": {
+        const action = await vscode.window.showWarningMessage("Clear local request history?", { modal: true }, "Clear History");
+        if (action === "Clear History") await this.live.remove();
+        return;
+      }
     }
     const data = this.store.inspection();
     const model = this.lastPayload;
@@ -168,6 +195,8 @@ export class InspectorPanel implements vscode.Disposable {
         location = model.failure?.stack[index];
       } else if (message.source === "crash") {
         location = model.failure;
+      } else if (message.source === "step") {
+        location = model.steps?.[index];
       }
       if (location && path.isAbsolute(location.file)) {
         const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(location.file));
@@ -177,8 +206,10 @@ export class InspectorPanel implements vscode.Disposable {
             editor.document.uri.scheme === "file" && normalizedFilePath(editor.document.uri.fsPath) === target);
           const position = new vscode.Position(location.line - 1, 0);
           const selection = new vscode.Range(position, position);
+          const sourceColumn = this.panel?.viewColumn === vscode.ViewColumn.One
+            ? vscode.ViewColumn.Beside : vscode.ViewColumn.One;
           const editor = await vscode.window.showTextDocument(doc, {
-            viewColumn: visible?.viewColumn ?? vscode.ViewColumn.One,
+            viewColumn: visible?.viewColumn ?? sourceColumn,
             preview: visible ? undefined : true,
             selection,
           });

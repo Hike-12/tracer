@@ -32,6 +32,13 @@ export interface SourceLocation {
   func?: string;
 }
 
+export interface TraceStep extends SourceLocation {
+  kind: "call" | "line" | "return";
+  callId: number;
+  values?: Record<string, ValueTrace>;
+  exception?: string;
+}
+
 export interface TraceFailure extends SourceLocation {
   type: string;
   message: string;
@@ -88,6 +95,8 @@ export interface TraceSnapshot {
   queryCount?: number;
   queryDurationMs?: number;
   failure?: TraceFailure;
+  steps?: TraceStep[];
+  stepsTruncated?: boolean;
 }
 
 export function summarizeResult(result: TraceResult): string {
@@ -139,6 +148,7 @@ export class TraceStore {
       ...summary,
       sql: sql?.filter((query) => !excluded.has(normalizedFilePath(query.file))),
       failure: failure && !excluded.has(normalizedFilePath(failure.file)) ? failure : undefined,
+      steps: summary.steps?.filter((step) => !excluded.has(normalizedFilePath(step.file))),
     };
     this.latestResult = undefined;
     for (const [file, trace] of Object.entries(files)) {
@@ -160,6 +170,7 @@ export class TraceStore {
 
   delete(file: string): boolean {
     const key = normalizedFilePath(file);
+    this.summary.steps = this.summary.steps?.filter((step) => normalizedFilePath(step.file) !== key);
     this.summary.sql = this.summary.sql?.filter((query) => normalizedFilePath(query.file) !== key);
     if (this.summary.failure && normalizedFilePath(this.summary.failure.file) === key) {
       this.summary.failure = undefined;

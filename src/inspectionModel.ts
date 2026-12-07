@@ -1,6 +1,6 @@
 import { STATUS_CODES } from "node:http";
 import path from "node:path";
-import { CallHop, normalizedFilePath, SourceLocation, SqlQuery, TraceRun, TraceSnapshot, ValueTrace } from "./traceStore";
+import { CallHop, normalizedFilePath, SourceLocation, SqlQuery, TraceRun, TraceSnapshot, TraceStep, ValueTrace } from "./traceStore";
 
 export interface Participant extends SourceLocation {
   id: string;
@@ -30,6 +30,8 @@ export interface InspectorModel {
   failure: TraceSnapshot["failure"];
   response?: { preview: string; contentType?: string };
   error?: string;
+  steps?: TraceStep[];
+  stepsTruncated?: boolean;
 }
 
 const packageDirectories = new Set(["node_modules", ".venv", "venv", "site-packages", "dist-packages", ".git"]);
@@ -107,7 +109,7 @@ export function createInspection(run: TraceRun, trace: TraceSnapshot, includePac
   ].join("\n");
   const request = trace.result?.kind === "request" ? trace.result : undefined;
   const target = request ? `${request.method} ${request.path}` : run.label;
-  const status = request ? `${request.status} ${trace.failure?.type ?? STATUS_CODES[request.status] ?? "HTTP response"}`
+  const status = request ? request.status ? `${request.status} ${trace.failure?.type ?? STATUS_CODES[request.status] ?? "HTTP response"}` : "No response"
     : trace.failure?.type ?? ({ running: "Running", completed: "Completed", error: "Failed", timeout: "Timed out" }[trace.outcome]);
   const sql = (trace.sql ?? []).filter((query) => includePackages || workspaceFile(query.file, run.roots));
   return {
@@ -117,5 +119,8 @@ export function createInspection(run: TraceRun, trace: TraceSnapshot, includePac
     queryDurationMs: request?.queryDurationMs ?? trace.queryDurationMs ?? sql.reduce((total, query) => total + query.elapsedMs, 0),
     packageCapture: run.includeLibraries, participants: actors, hops, mermaid, sql, failure: trace.failure, error: trace.error,
     response: request && { preview: request.bodyPreview, contentType: request.contentType },
+    steps: trace.steps?.filter((step) => includePackages || workspaceFile(step.file, run.roots))
+      .map((step) => ({ ...step, values: step.values && redactedValues(step.values) })),
+    stepsTruncated: trace.stepsTruncated,
   };
 }
