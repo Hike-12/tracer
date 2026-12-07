@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import * as vscode from "vscode";
 import { resolvePython } from "./pythonEnvironment";
+import { serverCommand } from "./serverCommand";
 import type { TraceRun, TraceSnapshot } from "./traceStore";
 
 export interface RequestSummary {
@@ -42,24 +43,6 @@ const historyLimit = 100;
 const captureName = /^[a-f0-9]{32}\.json$/;
 const historyName = /^\d{13}-[a-f0-9]{32}\.trace$/;
 
-function serverCommand(input: string): string[] | undefined {
-  const tokens = /(?:[^\s"']|"[^"]*"|'[^']*')+/g;
-  const parts = input.trim().match(tokens) ?? [];
-  if (!parts.length || input.replace(tokens, "").trim()) return;
-  const words = parts.map((part) => part.replace(/"([^"]*)"|'([^']*)'/g, (_, double, single) => double ?? single));
-  if (words.some((word) => /^(?:[|&<>;]+)$/.test(word))) return;
-  if (/^python(?:3(?:\.\d+)?)?(?:\.exe)?$/i.test(path.basename(words[0]))) words.shift();
-  const firstArgument = words.findIndex((word) => word !== "-u" && word !== "-B");
-  if (firstArgument < 0) return;
-  const args = words.slice(firstArgument);
-  if (args[0] === "-m" && /^[a-z_]\w*(?:\.[a-z_]\w*)*$/i.test(args[1] ?? "")) return words;
-  if (args[0] === "uvicorn" || args[0] === "flask" || (args[0] === "django" && args[1] === "runserver")) {
-    return [...words.slice(0, firstArgument), "-m", ...args];
-  }
-  if (args[0]?.toLowerCase().endsWith(".py")) return words;
-  return undefined;
-}
-
 export class LiveRequests implements vscode.Disposable {
   private readonly folder?: string;
   private readonly listeners: vscode.Disposable;
@@ -69,6 +52,9 @@ export class LiveRequests implements vscode.Disposable {
   private busy = false;
   private polling = false;
   private error?: string;
+  private historyError?: string;
+  private startingTask?: { id: string; ended: boolean; error?: string };
+  private readonly pending = new Set<Session>();
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly context: vscode.ExtensionContext, private readonly changed: (record?: RequestRecord) => void) {
@@ -76,11 +62,10 @@ export class LiveRequests implements vscode.Disposable {
     this.initialized = this.load();
     this.listeners = vscode.Disposable.from(
       vscode.tasks.onDidEndTaskProcess(({ execution, exitCode }) => {
-        const server = this.session?.server;
-        if (server?.mode === "task" && server.execution === execution) {
-          this.endSession(exitCode ? "Server stopped. Check the InlineTrace server terminal for details." : undefined);
-        }
+        this.taskEnded(execution, exitCode && exitCode !== 130 ?
+          "Server stopped. Open the InlineTrace task terminal to see the output." : undefined);
       }),
+      vscode.tasks.onDidEndTask(({ execution }) => this.taskEnded(execution)),
       vscode.window.onDidCloseTerminal((terminal) => {
         const server = this.session?.server;
         if (server?.mode === "terminal" && server.terminal === terminal) this.endSession();
@@ -89,7 +74,7 @@ export class LiveRequests implements vscode.Disposable {
   }
 
   get view(): LiveRequestView {
-    return { history: this.history, error: this.error, mode: this.session?.server.mode, state: !this.session
+    return { history: this.history, error: this.error ?? this.historyError, mode: this.session?.server.mode, state: !this.session
       ? this.busy ? "starting" : "stopped" : this.session.enabled ? "on" : "off" };
   }
 
@@ -112,8 +97,11 @@ export class LiveRequests implements vscode.Disposable {
         try {
           const buffer = Buffer.alloc(8192);
           const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
-          const row = JSON.parse(buffer.toString("utf8", 0, bytesRead).split("\n", 1)[0]) as RequestSummary;
-          if (`${row.receivedAt}-${row.id}.trace` === name) this.history.push(row);
+          const separator = buffer.subarray(0, bytesRead).indexOf(10);
+          if (separator < 0 || separator + 1 === bytesRead) continue;
+          const row = JSON.parse(buffer.toString("utf8", 0, separator)) as RequestSummary;
+          if (`${row.receivedAt}-${row.id}.trace` === name && typeof row.path === "string" && typeof row.method === "string" &&
+              Number.isFinite(row.status) && Number.isFinite(row.durationMs)) this.history.push(row);
         } catch {
           // Skip incomplete headers after an interrupted session.
         } finally {
@@ -133,31 +121,48 @@ export class LiveRequests implements vscode.Disposable {
     await this.initialized;
     for (const name of (await readdir(session.directory)).filter((entry) => captureName.test(entry))) {
       const staged = path.join(session.directory, name);
+      let transferred = false;
       try {
         const serialized = await readFile(staged, "utf8");
-        if (serialized.length > 16 * 1024 * 1024) continue;
-        const { id, receivedAt, snapshot } = JSON.parse(serialized) as {
-          id: string; receivedAt: number; snapshot: TraceSnapshot;
-        };
+        let capture: { id: string; receivedAt: number; snapshot: TraceSnapshot } | undefined;
+        try {
+          if (serialized.length <= 16 * 1024 * 1024) capture = JSON.parse(serialized) ?? undefined;
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+        }
+        if (!capture) {
+          transferred = true;
+          continue;
+        }
+        const { id, receivedAt, snapshot } = capture;
         const request = snapshot?.result;
         if (name !== `${id}.json` || !Number.isSafeInteger(receivedAt) || String(receivedAt).length !== 13 ||
-            request?.kind !== "request" || typeof request.path !== "string" || typeof request.method !== "string") continue;
+            request?.kind !== "request" || typeof request.path !== "string" || typeof request.method !== "string" ||
+            this.history.some((item) => item.id === id)) {
+          transferred = true;
+          continue;
+        }
         const row: RequestSummary = { id, receivedAt, method: request.method, path: request.path.slice(0, 500),
           status: request.status, durationMs: request.durationMs };
         const record: RequestRecord = {
           run: { id, file: request.file, line: request.line, label: `${request.method} ${request.path}`,
-            roots: [session.root], includeLibraries: session.includeLibraries },
+            roots: [session.root], includeLibraries: session.includeLibraries, recordedAt: receivedAt },
           trace: snapshot,
         };
         await mkdir(this.folder!, { recursive: true });
-        await writeFile(this.filename(row), `${JSON.stringify(row)}\n${JSON.stringify(record)}`, { mode: 0o600 });
+        await writeFile(this.filename(row), `${JSON.stringify(row)}\n${JSON.stringify(record)}\n`, { mode: 0o600 });
+        transferred = true;
         this.history.unshift(row);
         this.history.sort((a, b) => b.receivedAt - a.receivedAt);
-        for (const old of this.history.splice(historyLimit)) await rm(this.filename(old), { force: true });
         this.changed(record);
       } finally {
-        await rm(staged, { force: true });
+        if (transferred) await rm(staged, { force: true });
       }
+    }
+    for (const old of this.history.slice(historyLimit)) {
+      await rm(this.filename(old), { force: true });
+      this.history = this.history.filter((row) => row.id !== old.id);
+      this.changed();
     }
   }
 
@@ -166,8 +171,19 @@ export class LiveRequests implements vscode.Disposable {
     return this.enqueue(async () => {
       const row = this.history.find((item) => item.id === id);
       if (!row) return;
-      const data = await readFile(this.filename(row), "utf8");
-      return JSON.parse(data.slice(data.indexOf("\n") + 1)) as RequestRecord;
+      try {
+        const data = await readFile(this.filename(row), "utf8");
+        const record = JSON.parse(data.slice(data.indexOf("\n") + 1)) as RequestRecord;
+        if (record?.run?.id !== row.id || !record.trace?.files) throw new SyntaxError("Invalid request record");
+        record.run.recordedAt ??= row.receivedAt;
+        return record;
+      } catch (error) {
+        if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        this.history = this.history.filter((item) => item.id !== row.id);
+        this.historyError = "A damaged or missing request was removed from the history list.";
+        this.changed();
+        return;
+      }
     });
   }
 
@@ -175,9 +191,14 @@ export class LiveRequests implements vscode.Disposable {
     await this.initialized;
     return this.enqueue(async () => {
       const rows = id ? this.history.filter((item) => item.id === id) : this.history;
-      for (const row of rows) await rm(this.filename(row), { force: true });
-      this.history = id ? this.history.filter((item) => item.id !== id) : [];
-      this.changed();
+      try {
+        for (const row of rows) {
+          await rm(this.filename(row), { force: true });
+          this.history = this.history.filter((item) => item.id !== row.id);
+        }
+      } finally {
+        this.changed();
+      }
     });
   }
 
@@ -250,21 +271,30 @@ export class LiveRequests implements vscode.Disposable {
     if (!folder) return;
     const key = `serverCommand:${folder.uri.toString()}`;
     const input = this.context.workspaceState.get<string>(key) ?? await this.prompt();
-    const args = input && serverCommand(input);
-    if (!args) return;
-    const python = await resolvePython(folder.uri, folder.uri.fsPath);
-    await this.launch(folder, async (env) => {
-      const task = new vscode.Task(
-        { type: "inlinetrace", session: randomUUID() }, folder, "Local Python server", "InlineTrace",
-        new vscode.ProcessExecution(python.executable, [...(python.args ?? []), "-B", ...args], {
-          cwd: folder.uri.fsPath, env,
-        }), [],
-      );
-      task.presentationOptions = { reveal: vscode.TaskRevealKind.Never, focus: false,
-        panel: vscode.TaskPanelKind.Dedicated };
-      return { mode: "task", execution: await vscode.tasks.executeTask(task) };
-    });
-    await this.context.workspaceState.update(key, input);
+    const launch = input && serverCommand(input);
+    if (!launch) return;
+    const explicit = launch.executable;
+    const python = explicit ? { executable: /[\\/]/.test(explicit) ? path.resolve(folder.uri.fsPath, explicit) : explicit }
+      : await resolvePython(folder.uri, folder.uri.fsPath);
+    const startup = { id: randomUUID(), ended: false, error: undefined as string | undefined };
+    this.startingTask = startup;
+    try {
+      await this.launch(folder, async (env) => {
+        const task = new vscode.Task(
+          { type: "inlinetrace", session: startup.id }, folder, "Local Python server", "InlineTrace",
+          new vscode.ProcessExecution(python.executable, [...(python.args ?? []), ...launch.args], {
+            cwd: folder.uri.fsPath, env,
+          }), [],
+        );
+        task.presentationOptions = { reveal: vscode.TaskRevealKind.Never, focus: false,
+          panel: vscode.TaskPanelKind.Dedicated };
+        return { mode: "task", execution: await vscode.tasks.executeTask(task) };
+      });
+      if (startup.ended) this.endSession(startup.error);
+      await this.context.workspaceState.update(key, input);
+    } finally {
+      this.startingTask = undefined;
+    }
   }
 
   private async launch(folder: vscode.WorkspaceFolder,
@@ -296,7 +326,7 @@ export class LiveRequests implements vscode.Disposable {
   private prompt(value?: string): Thenable<string | undefined> {
     return vscode.window.showInputBox({
       title: "Local Python server command", value,
-      prompt: "Enter the command you normally run. InlineTrace uses the selected Python environment.",
+      prompt: "Enter your usual command. InlineTrace uses the selected Python environment unless you specify an executable.",
       placeHolder: "python start_market_dashboard.py", ignoreFocusOut: true,
       validateInput: (input) => serverCommand(input) ? undefined :
         "Enter a Python script, Python module, or server command. For shell commands, use Open Tracing Terminal.",
@@ -314,21 +344,43 @@ export class LiveRequests implements vscode.Disposable {
   private poll(session: Session): void {
     if (this.polling) return;
     this.polling = true;
-    void this.enqueue(() => this.collect(session)).catch(() => {
-      this.error = "A request could not be saved to local history.";
-      this.changed();
-    }).finally(() => { this.polling = false; });
+    void this.enqueue(async () => {
+      await this.collect(session);
+      for (const previous of this.pending) await this.drain(previous);
+      this.setHistoryError(undefined);
+    }).catch(() => this.setHistoryError("Local history is temporarily unavailable. InlineTrace will retry saving requests."))
+      .finally(() => { this.polling = false; });
   }
 
   private async close(session: Session): Promise<void> {
     clearInterval(session.timer);
-    await this.enqueue(async () => {
-      try {
-        await this.collect(session);
-      } finally {
-        await rm(session.directory, { recursive: true, force: true });
-      }
+    this.pending.add(session);
+    await this.enqueue(() => this.drain(session)).catch(() => {
+      this.setHistoryError("Some requests are pending. InlineTrace will try saving them again when capture restarts.");
     });
+  }
+
+  private async drain(session: Session): Promise<void> {
+    if (!this.pending.has(session)) return;
+    await this.collect(session);
+    await rm(session.directory, { recursive: true, force: true });
+    this.pending.delete(session);
+  }
+
+  private setHistoryError(error: string | undefined): void {
+    if (this.historyError === error) return;
+    this.historyError = error;
+    this.changed();
+  }
+
+  private taskEnded(execution: vscode.TaskExecution, error?: string): void {
+    const server = this.session?.server;
+    if (server?.mode === "task" && server.execution.task.definition.session === execution.task.definition.session) {
+      this.endSession(error);
+    } else if (this.startingTask && this.startingTask.id === execution.task.definition.session) {
+      this.startingTask.ended = true;
+      this.startingTask.error ??= error;
+    }
   }
 
   private endSession(error?: string): void {

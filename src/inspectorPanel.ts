@@ -4,7 +4,7 @@ import * as vscode from "vscode";
 import { exportTraceLogs } from "./exportLogs";
 import { createInspection } from "./inspectionModel";
 import type { LiveRequests } from "./liveRequests";
-import { normalizedFilePath, SourceLocation, TraceStore } from "./traceStore";
+import { normalizedFilePath, sourceChanged, SourceLocation, TraceStore } from "./traceStore";
 
 export function inspectorHtml(script: string, styles: string, source: string, nonce: string): string {
   return `<!DOCTYPE html>
@@ -197,7 +197,17 @@ export class InspectorPanel implements vscode.Disposable {
         location = model.steps?.[index];
       }
       if (location && path.isAbsolute(location.file)) {
+        const recordedAt = data.run.recordedAt;
+        if (recordedAt !== undefined && (this.store.isSourceHidden(location.file) || await sourceChanged(location.file, recordedAt))) {
+          void this.panel?.webview.postMessage({ type: "notice", message: "This source file changed after the request was recorded." });
+          return;
+        }
+        if (this.store.run?.id !== data.run.id) return;
         const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(location.file));
+        if (recordedAt !== undefined && doc.isDirty) {
+          void this.panel?.webview.postMessage({ type: "notice", message: "This source file has unsaved changes." });
+          return;
+        }
         if (location.line > 0 && location.line <= doc.lineCount) {
           const target = normalizedFilePath(doc.uri.fsPath);
           const visible = vscode.window.visibleTextEditors.find((editor) =>

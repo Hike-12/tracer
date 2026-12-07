@@ -9,7 +9,7 @@ import { LiveRequests, RequestRecord } from "./liveRequests";
 import { resolvePython } from "./pythonEnvironment";
 import { RequestSidebar } from "./requestSidebar";
 import { runTrace } from "./runnerProcess";
-import { normalizedFilePath, summarizeResult, TraceStore } from "./traceStore";
+import { normalizedFilePath, sourceChanged, summarizeResult, TraceStore } from "./traceStore";
 
 const selector = ["python", "javascript", "typescript"].map((language) => ({ language, scheme: "file" }));
 
@@ -33,12 +33,14 @@ export function activate(context: vscode.ExtensionContext): void {
   let run: AbortController | undefined;
   let pinnedRequest: string | undefined;
   let liveRun: string | undefined;
+  let requestRevision = 0;
   const edited = new Set<string>();
   const live = new LiveRequests(context, (record) => {
+    if (pinnedRequest && !live.view.history.some((row) => row.id === pinnedRequest)) pinnedRequest = undefined;
     if (record && !pinnedRequest && !run) {
-      showRequest(record);
+      void showRequest(record);
     } else if (liveRun && !live.view.history.some((row) => row.id === liveRun)) {
-      pinnedRequest = liveRun = undefined;
+      liveRun = undefined;
       store.clear();
       decorations.reset();
     }
@@ -53,21 +55,29 @@ export function activate(context: vscode.ExtensionContext): void {
     const record = await live.read(id);
     if (!record) return false;
     pinnedRequest = id;
-    showRequest(record);
-    refresh();
-    return true;
+    return showRequest(record);
   }
 
-  function showRequest(record: RequestRecord): void {
+  async function showRequest(record: RequestRecord): Promise<boolean> {
+    const revision = ++requestRevision;
+    const recordedAt = record.run.recordedAt;
+    const changedFiles = recordedAt === undefined ? [] : (await Promise.all(Object.keys(record.trace.files)
+      .map(async (file) => await sourceChanged(file, recordedAt) ? file : undefined)))
+      .filter((file): file is string => file !== undefined);
+    if (revision !== requestRevision || !live.view.history.some((row) => row.id === record.run.id)) return false;
     run?.abort();
     run = undefined;
     liveRun = record.run.id;
     decorations.reset();
     edited.clear();
     store.begin(record.run);
-    const dirty = new Set(vscode.workspace.textDocuments.filter((doc) => doc.isDirty && doc.uri.scheme === "file")
-      .map((doc) => normalizedFilePath(doc.uri.fsPath)));
-    store.replace(record.trace, dirty);
+    store.replace(record.trace, edited);
+    for (const file of changedFiles) store.hideSource(file);
+    for (const doc of vscode.workspace.textDocuments) {
+      if (doc.isDirty && doc.uri.scheme === "file") store.hideSource(doc.uri.fsPath);
+    }
+    refresh();
+    return true;
   }
 
   function supports(document: vscode.TextDocument | undefined): document is vscode.TextDocument {
@@ -103,6 +113,7 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   function clear(): void {
+    requestRevision++;
     run?.abort();
     run = undefined;
     pinnedRequest = liveRun = undefined;
@@ -124,6 +135,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     run?.abort();
     pinnedRequest = liveRun = undefined;
+    requestRevision++;
     const current = new AbortController();
     run = current;
     decorations.reset();
@@ -299,6 +311,10 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       if (run) {
         edited.add(normalizedFilePath(document.uri.fsPath));
+      }
+      if (liveRun) {
+        if (store.hideSource(document.uri.fsPath)) refresh();
+        return;
       }
       if (store.delete(document.uri.fsPath)) {
         refresh();

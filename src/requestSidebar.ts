@@ -45,10 +45,14 @@ export class RequestSidebar implements vscode.TreeDataProvider<vscode.TreeItem>,
       rows.push(action(mode === "terminal" ? "Show tracing terminal" : "Open tracing terminal",
         "inlinetrace.openTracingTerminal", "terminal"));
     }
+    if (error && state === "stopped") {
+      rows.push(action("Change server command", "inlinetrace.changeServerCommand", "edit"));
+    }
     if (error || !history.length) {
-      const hint = new vscode.TreeItem(error ?? (state !== "on" ? "No requests yet" : mode === "terminal"
-        ? "Run your server command in the terminal" : "Send a request from Postman"));
-      hint.tooltip = hint.label as string;
+      const message = error ?? (state !== "on" ? "No requests yet" : mode === "terminal"
+        ? "Start the server, then send a request" : "Send a request from Postman");
+      const hint = new vscode.TreeItem(message);
+      hint.tooltip = message;
       if (error) hint.iconPath = new vscode.ThemeIcon("warning");
       rows.push(hint);
     }

@@ -10,7 +10,7 @@ const root = path.resolve(__dirname, "..");
 
 function loadInspector(vscode = {}, home) {
   const source = buildSync({
-    stdin: { contents: 'export * from "./src/exportLogs"; export * from "./src/inspectionModel"; export * from "./src/ghostText";', resolveDir: root },
+    stdin: { contents: 'export * from "./src/exportLogs"; export * from "./src/inspectionModel"; export * from "./src/ghostText"; export * from "./src/traceStore"; export * from "./src/serverCommand"; export * from "./src/liveRequests";', resolveDir: root },
     write: false, bundle: true, platform: "node", external: ["vscode"],
   }).outputFiles[0].text;
   const module = { exports: {} };
@@ -43,6 +43,100 @@ const fixture = {
     { file: app, line: 8, func: "submit" }, { file: repo, line: 4, func: "fetch" },
   ], locals: { SECRET: hiddenValue } },
 };
+
+test("Launcher preserves a quoted interpreter path and rejects shell syntax outside quotes", () => {
+  const { serverCommand } = loadInspector();
+  const python = path.join(root, "a project", process.platform === "win32" ? "python.exe" : "python3");
+  assert.deepEqual(serverCommand(`"${python}" -X utf8 "start dashboard.py" "a&b"`),
+    { executable: python, args: ["-X", "utf8", "start dashboard.py", "a&b"] });
+  assert.deepEqual(serverCommand("py -3.12 -u start.py"), { executable: "py", args: ["-3.12", "-u", "start.py"] });
+  assert.deepEqual(serverCommand("python -m uvicorn main:app"), { executable: undefined, args: ["-m", "uvicorn", "main:app"] });
+  assert.equal(serverCommand("python start.py >out.log"), undefined);
+  assert.equal(serverCommand("python -S start.py"), undefined);
+});
+
+test("Edited source loses its inline trace while the historical timeline and response stay intact", async (t) => {
+  const { sourceChanged, TraceStore } = loadInspector();
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), "inlinetrace-source-"));
+  t.after(() => fs.rm(folder, { recursive: true, force: true }));
+  const file = path.join(folder, "app.py");
+  const recordedAt = Date.now();
+  await fs.writeFile(file, "\n\n");
+  await fs.utimes(file, new Date(recordedAt + 1000), new Date(recordedAt + 1000));
+  assert.equal(await sourceChanged(file, recordedAt), true);
+  const store = new TraceStore();
+  store.begin({ ...run, file, recordedAt });
+  store.replace({ outcome: "completed", files: { [file]: { lines: {}, calls: [] } },
+    result: { kind: "request", file, line: 1, status: 200, durationMs: 10, method: "GET", path: "/orders", queryCount: 0, bodyPreview: "{}" },
+    steps: [{ kind: "line", file, line: 1, callId: 1 }] }, new Set());
+  assert(store.get(file));
+  assert.equal(store.hideSource(file), true);
+  assert.equal(store.get(file), undefined);
+  assert.equal(store.inspection().trace.steps.length, 1);
+  assert.equal(store.result.status, 200);
+});
+
+test("A temporary write failure keeps a request staged and restores it after capture restarts", async (t) => {
+  const { setTimeout: wait } = require("node:timers/promises");
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), "inlinetrace-history-"));
+  const history = path.join(folder, "requests");
+  const terminals = [];
+  let close;
+  const listener = () => ({ dispose() {} });
+  const vscode = {
+    Disposable: { from: listener },
+    tasks: { onDidEndTaskProcess: listener, onDidEndTask: listener },
+    window: {
+      createTerminal({ env }) {
+        const terminal = { directory: JSON.parse(env.INLINETRACE_LIVE).directory, show() {}, dispose() {} };
+        terminals.push(terminal);
+        return terminal;
+      },
+      onDidCloseTerminal(callback) { close = callback; return listener(); },
+    },
+    workspace: {
+      isTrusted: true, workspaceFolders: [{ uri: { fsPath: root, scheme: "file" } }],
+      getConfiguration: () => ({ get: () => false }),
+    },
+  };
+  const live = new (loadInspector(vscode).LiveRequests)({
+    storageUri: { fsPath: folder }, asAbsolutePath: (name) => path.join(root, name),
+  }, () => {});
+  t.after(async () => {
+    live.dispose();
+    for (const terminal of terminals) {
+      for (let attempt = 0; attempt < 10; attempt++) {
+        if (!await fs.stat(terminal.directory).catch(() => null)) break;
+        await wait(50);
+      }
+      await fs.rm(terminal.directory, { recursive: true, force: true });
+    }
+    await fs.rm(folder, { recursive: true, force: true });
+  });
+  async function until(check) {
+    for (let attempt = 0; attempt < 30; attempt++) {
+      if (check()) return;
+      await wait(75);
+    }
+    assert.fail("history did not reach the expected state");
+  }
+  const id = "a".repeat(32);
+  await live.read(id);
+  await fs.writeFile(history, "a file blocking the history folder");
+  await live.openTerminal();
+  const staged = path.join(terminals[0].directory, `${id}.json`);
+  await fs.writeFile(staged, JSON.stringify({ id, receivedAt: Date.now(),
+    snapshot: { outcome: "completed", files: {}, result: { kind: "request", file: app, line: 1,
+      method: "GET", path: "/orders", status: 200, durationMs: 2, queryCount: 0, bodyPreview: "{}" } } }));
+  await until(() => live.view.error?.includes("temporarily unavailable"));
+  close(terminals[0]);
+  await until(() => live.view.error?.includes("pending"));
+  assert(await fs.stat(staged));
+  await fs.unlink(history);
+  await live.openTerminal();
+  await until(() => live.view.history.length === 1 && !live.view.error);
+  assert.equal((await live.read(id)).trace.result.path, "/orders");
+});
 
 test("Ghost previews fit the configured budget and preserve Unicode in split groups", () => {
   const { ghostLimit, summarizeGhost, truncateGhost } = loadInspector();

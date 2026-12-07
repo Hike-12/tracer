@@ -1,4 +1,5 @@
 import path from "node:path";
+import { stat } from "node:fs/promises";
 
 export interface ValueTrace {
   summary: string;
@@ -62,6 +63,7 @@ export interface TraceRun {
   label: string;
   roots: string[];
   includeLibraries: boolean;
+  recordedAt?: number;
 }
 
 export interface LineTrace {
@@ -111,14 +113,35 @@ export function normalizedFilePath(file: string): string {
   return process.platform === "win32" ? absolute.toLowerCase() : absolute;
 }
 
+export async function sourceChanged(file: string, recordedAt: number): Promise<boolean> {
+  try {
+    return Math.floor((await stat(file)).mtimeMs) > recordedAt;
+  } catch {
+    return true;
+  }
+}
+
 export class TraceStore {
   private readonly files = new Map<string, FileTrace>();
+  private readonly hiddenSources = new Set<string>();
   private latestResult?: TraceResult;
   private summary: Omit<TraceSnapshot, "files"> = { outcome: "running" };
   run?: TraceRun;
 
   get(file: string): FileTrace | undefined {
-    return this.files.get(normalizedFilePath(file));
+    const key = normalizedFilePath(file);
+    return this.hiddenSources.has(key) ? undefined : this.files.get(key);
+  }
+
+  isSourceHidden(file: string): boolean {
+    return this.hiddenSources.has(normalizedFilePath(file));
+  }
+
+  hideSource(file: string): boolean {
+    const key = normalizedFilePath(file);
+    if (!this.files.has(key) || this.hiddenSources.has(key)) return false;
+    this.hiddenSources.add(key);
+    return true;
   }
 
   get hasTraces(): boolean {
@@ -185,6 +208,7 @@ export class TraceStore {
 
   clear(): void {
     this.files.clear();
+    this.hiddenSources.clear();
     this.latestResult = undefined;
     this.summary = { outcome: "running" };
     this.run = undefined;
