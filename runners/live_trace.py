@@ -136,11 +136,16 @@ class RequestTrace(Trace):
             self.record(state, frame.f_lineno, "return", {"return": self.value("", value)})
 
     def remember_body(self, chunk, complete):
-        if len(self.request_body) <= MAX_BODY:
-            self.request_body.extend(chunk[:MAX_BODY + 1 - len(self.request_body)])
-        if complete and len(self.request_body) <= MAX_BODY:
+        if self.request_body is None:
+            return
+        if len(self.request_body) + len(chunk) > MAX_BODY:
+            self.request_body = None
+            return
+        self.request_body.extend(chunk)
+        if complete and self.request_body:
+            data, self.request_body = self.request_body, None
             try:
-                remember_json_secrets(self, json.loads(self.request_body))
+                remember_json_secrets(self, json.loads(data))
             except (ValueError, RecursionError):
                 pass
 
@@ -268,6 +273,55 @@ def wrap_asgi(app, options):
     return traced
 
 
+class JsonInput:
+    """Observe bytes the app already reads from WSGI input."""
+
+    def __init__(self, stream, trace, content_length):
+        self.stream = stream
+        self.trace = trace
+        self.size = 0
+        try:
+            self.length = int(content_length)
+        except (TypeError, ValueError):
+            self.length = None
+
+    def observe(self, chunk, eof=False):
+        self.size += len(chunk)
+        self.trace.remember_body(chunk, eof or (self.length is not None and self.size >= self.length))
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        line = self.stream.readline()
+        self.observe(line, not line)
+        if not line:
+            raise StopIteration
+        return line
+
+    def __getattr__(self, name):
+        method = getattr(self.stream, name)
+        if name not in {"read", "readline", "readlines", "readinto", "readinto1", "read1"}:
+            return method
+
+        def read(*args, **kwargs):
+            result = method(*args, **kwargs)
+            if name.startswith("readinto"):
+                if result is not None:
+                    self.observe(memoryview(args[0]).cast("B")[:result], result == 0)
+            elif name == "readlines":
+                for line in result:
+                    self.observe(line)
+                if not result or not args:
+                    self.observe(b"", True)
+            elif isinstance(result, bytes):
+                size = args[0] if args else kwargs.get("size", -1)
+                self.observe(result, (not result and size != 0) or (name == "read" and (size is None or size < 0)))
+            return result
+
+        return read
+
+
 def wrap_wsgi(app, options):
     def traced(instance, environ, start_response):
         headers = [(key[5:], value) for key, value in environ.items() if key.startswith("HTTP_") and isinstance(value, str)]
@@ -290,7 +344,12 @@ def wrap_wsgi(app, options):
             token = active_request.set(trace)
             crashed = True
             response = None
+            original_input = environ.get("wsgi.input")
+            content_type = environ.get("CONTENT_TYPE", "").lower().split(";", 1)[0].strip()
+            observe_json = original_input is not None and (content_type == "application/json" or content_type.endswith("+json"))
             try:
+                if observe_json:
+                    environ["wsgi.input"] = JsonInput(original_input, trace, environ.get("CONTENT_LENGTH"))
                 response = app(instance, environ, traced_start)
                 for chunk in response:
                     trace.response_chunk(chunk)
@@ -302,6 +361,8 @@ def wrap_wsgi(app, options):
                     if close:
                         close()
                 finally:
+                    if observe_json:
+                        environ["wsgi.input"] = original_input
                     finish(trace, token, crashed)
 
         return iterate()

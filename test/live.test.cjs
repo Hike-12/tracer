@@ -132,6 +132,19 @@ test("Flask live capture records a real blueprint PATCH across files", async (t)
   assert(trace.steps.some((step) => step.kind === "return" && step.func === "lookup"));
 });
 
+test("Flask masks a secret from the request JSON even after the app aliases and echoes it", async (t) => {
+  const server = await launch(t, "flask", (port) =>
+    ["-m", "flask", "--app", "app:create_app()", "run", "--port", String(port)]);
+  const secret = "example-test-credential";
+  const response = await server.request("/v1/alias", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: secret }),
+  });
+  assert.equal(await response.text(), `The app returned ${secret}`);
+  const [trace] = await server.wait(1);
+  assert.equal(JSON.stringify(trace).includes(secret), false, "the local trace kept the request credential");
+  assert.equal(trace.result.bodyPreview, "The app returned ***");
+});
+
 test("Django runserver records the view, service, SQL, and repository", async (t) => {
   const server = await launch(t, "django", (port) =>
     ["manage.py", "runserver", `127.0.0.1:${port}`, "--noreload"]);
