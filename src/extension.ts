@@ -7,6 +7,7 @@ import { exportTraceLogs } from "./exportLogs";
 import { InspectorPanel } from "./inspectorPanel";
 import { LiveRequests, RequestRecord } from "./liveRequests";
 import { resolvePython } from "./pythonEnvironment";
+import { RequestSidebar } from "./requestSidebar";
 import { runTrace } from "./runnerProcess";
 import { normalizedFilePath, summarizeResult, TraceStore } from "./traceStore";
 
@@ -41,15 +42,21 @@ export function activate(context: vscode.ExtensionContext): void {
       store.clear();
       decorations.reset();
     }
+    sidebar.refresh();
+    void vscode.commands.executeCommand("setContext", "inlinetrace.hasHistory", live.view.history.length > 0);
     refresh();
   });
-  const inspector = new InspectorPanel(context.extensionUri, store, live, async (id) => {
+  const inspector = new InspectorPanel(context.extensionUri, store, live, selectRequest);
+  const sidebar = new RequestSidebar(live);
+
+  async function selectRequest(id: string): Promise<boolean> {
     const record = await live.read(id);
-    if (!record) return;
+    if (!record) return false;
     pinnedRequest = id;
     showRequest(record);
     refresh();
-  });
+    return true;
+  }
 
   function showRequest(record: RequestRecord): void {
     run?.abort();
@@ -205,6 +212,8 @@ export function activate(context: vscode.ExtensionContext): void {
     exportStatus,
     inspector,
     live,
+    sidebar,
+    vscode.window.createTreeView("inlinetrace.requests", { treeDataProvider: sidebar }),
     ...decorations.disposables,
     { dispose: () => run?.abort() },
     registerCodeLens(context),
@@ -230,9 +239,17 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand("inlinetrace.runFile", () => trace(vscode.window.activeTextEditor?.document, true)),
     vscode.commands.registerCommand("inlinetrace.openInspector", () => inspector.show()),
-    vscode.commands.registerCommand("inlinetrace.toggleLive", async () => {
-      inspector.show();
-      await live.toggle();
+    vscode.commands.registerCommand("inlinetrace.toggleLive", () => live.toggle()),
+    vscode.commands.registerCommand("inlinetrace.openTracingTerminal", () => live.openTerminal()),
+    vscode.commands.registerCommand("inlinetrace.inspectRequest", async (id: unknown) => {
+      if (typeof id === "string" && await selectRequest(id)) inspector.show();
+    }),
+    vscode.commands.registerCommand("inlinetrace.deleteRequest", (item?: vscode.TreeItem) => {
+      if (item?.contextValue === "inlinetrace.request" && item.id) return live.remove(item.id);
+    }),
+    vscode.commands.registerCommand("inlinetrace.clearHistory", async () => {
+      const action = await vscode.window.showWarningMessage("Clear local request history?", { modal: true }, "Clear History");
+      if (action === "Clear History") await live.remove();
     }),
     vscode.commands.registerCommand("inlinetrace.changeServerCommand", () => live.changeCommand()),
     vscode.commands.registerCommand("inlinetrace.exportLogs", () => {

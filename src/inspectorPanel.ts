@@ -89,7 +89,7 @@ export class InspectorPanel implements vscode.Disposable {
   private preferredTab?: "response";
 
   constructor(private readonly extensionUri: vscode.Uri, private readonly store: TraceStore,
-    private readonly live: LiveRequests, private readonly selectRequest: (id: string) => Promise<void>) {}
+    private readonly live: LiveRequests, private readonly selectRequest: (id: string) => Promise<boolean>) {}
 
   show(preferredTab?: "response"): void {
     this.preferredTab = preferredTab;
@@ -161,11 +161,9 @@ export class InspectorPanel implements vscode.Disposable {
       case "delete-request":
         if (typeof message.id === "string") await this.live.remove(message.id);
         return;
-      case "clear-history": {
-        const action = await vscode.window.showWarningMessage("Clear local request history?", { modal: true }, "Clear History");
-        if (action === "Clear History") await this.live.remove();
+      case "clear-history":
+        await vscode.commands.executeCommand("inlinetrace.clearHistory");
         return;
-      }
     }
     const data = this.store.inspection();
     const model = this.lastPayload;
