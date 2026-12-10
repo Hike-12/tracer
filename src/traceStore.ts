@@ -6,6 +6,8 @@ export interface ValueTrace {
   preview: string;
 }
 
+export type JsonValue = null | string | number | boolean | JsonValue[] | { [key: string]: JsonValue };
+
 export interface IterationSample {
   iteration: number;
   values: Record<string, ValueTrace>;
@@ -37,6 +39,7 @@ export interface TraceStep extends SourceLocation {
   kind: "call" | "line" | "return";
   callId: number;
   values?: Record<string, ValueTrace>;
+  removed?: string[];
   exception?: string;
 }
 
@@ -99,6 +102,7 @@ export interface TraceSnapshot {
   failure?: TraceFailure;
   steps?: TraceStep[];
   stepsTruncated?: boolean;
+  requestSample?: JsonValue;
 }
 
 export function summarizeResult(result: TraceResult): string {

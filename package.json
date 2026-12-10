@@ -39,6 +39,7 @@
     "commands": [
       { "command": "inlinetrace.runFile", "title": "InlineTrace: Run Active File" },
       { "command": "inlinetrace.openInspector", "title": "InlineTrace: Open Flow Inspector", "icon": "$(graph)" },
+      { "command": "inlinetrace.showDataShape", "title": "InlineTrace: Show Data Shape Here" },
       { "command": "inlinetrace.toggleLive", "title": "InlineTrace: Toggle Live Request Capture" },
       { "command": "inlinetrace.changeServerCommand", "title": "InlineTrace: Change Server Command" },
       { "command": "inlinetrace.openTracingTerminal", "title": "InlineTrace: Open Tracing Terminal" },
@@ -51,6 +52,9 @@
       { "command": "inlinetrace.toggle", "title": "InlineTrace: Toggle" }
     ],
     "menus": {
+      "editor/context": [
+        { "command": "inlinetrace.showDataShape", "when": "editorLangId == python && resourceScheme == file", "group": "navigation@80" }
+      ],
       "commandPalette": [
         { "command": "inlinetrace.tracePythonTarget", "when": "false" },
         { "command": "inlinetrace.inspectRequest", "when": "false" },
@@ -135,7 +139,7 @@
   },
   "scripts": {
     "build": "tsc --noEmit && node esbuild.js",
-    "test": "npm run build && node --test tests/runners.test.cjs tests/inspector.test.cjs",
+    "test": "npm run build && node --test tests/runners.test.cjs tests/inspector.test.cjs tests/shape_trace.test.cjs",
     "test:api": "npm run build && node --test test/api.test.cjs test/live.test.cjs",
     "vscode:prepublish": "npm run build"
   },

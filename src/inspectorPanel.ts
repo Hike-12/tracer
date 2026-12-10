@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import * as vscode from "vscode";
+import type { DataStory } from "./dataStory";
 import { exportTraceLogs } from "./exportLogs";
 import { createInspection } from "./inspectionModel";
 import type { LiveRequests } from "./liveRequests";
@@ -23,7 +24,7 @@ export function inspectorHtml(script: string, styles: string, source: string, no
       <button id="live-toggle" class="primary" disabled>Start capture</button>
     </div>
     <div class="summary">
-      <div class="target"><span class="eyebrow">Flow Inspector</span><h1 id="target">No trace yet</h1></div>
+      <div class="target"><h1 id="target">No trace yet</h1></div>
       <dl class="metrics">
         <div><dt>Status</dt><dd id="status">Not run</dd></div>
         <div><dt>Duration</dt><dd id="duration">-</dd></div>
@@ -31,23 +32,31 @@ export function inspectorHtml(script: string, styles: string, source: string, no
       </dl>
     </div>
     <div class="toolbar">
-      <div class="segment" role="group" aria-label="Trace scope">
+      <div class="segment" role="tablist" aria-label="Inspector view">
+        <button id="story-view" role="tab" aria-selected="true" aria-controls="story">Data Story</button>
+        <button id="flow-view" role="tab" aria-selected="false" aria-controls="flow" tabindex="-1">Flow</button>
+      </div>
+      <div id="trace-scope" class="segment" role="group" aria-label="Trace scope" hidden>
         <button id="workspace" aria-pressed="true">Workspace Only</button>
         <button id="packages" aria-pressed="false">Include Packages</button>
       </div>
       <div class="actions">
-        <button id="copy" disabled>Copy Mermaid</button>
+        <button id="copy" hidden disabled>Copy Mermaid</button>
         <button id="export" class="primary" disabled>Export Trace Logs</button>
       </div>
     </div>
     <p id="feedback" class="feedback" role="status" hidden></p>
   </header>
-  <main class="layout">
+  <main class="layout" data-view="story">
     <aside class="history" aria-label="Local request history">
       <div class="section-bar"><h2>Requests <span id="request-count" class="count"></span></h2>
         <button id="clear-history" disabled>Clear</button></div>
       <div id="request-list" class="request-list"></div>
     </aside>
+    <section id="story" class="story" role="tabpanel" aria-labelledby="story-view" tabindex="0">
+      <p class="empty">Capture a request or choose Show Data Shape Here in a Python editor.</p>
+    </section>
+    <section id="flow" class="flow" role="tabpanel" aria-labelledby="flow-view" hidden>
     <section class="canvas" aria-label="Call sequence">
       <div class="section-bar">
         <h2>Call sequence <span id="hop-count" class="count"></span></h2>
@@ -74,6 +83,7 @@ export function inspectorHtml(script: string, styles: string, source: string, no
       </div>
       <div id="details" class="details" role="tabpanel" aria-labelledby="hop-tab" tabindex="0"></div>
     </aside>
+    </section>
   </main>
   <script nonce="${nonce}" src="${script}"></script>
 </body>
@@ -86,12 +96,24 @@ export class InspectorPanel implements vscode.Disposable {
   private includePackages = false;
   private lastPayload?: ReturnType<typeof createInspection>;
   private revision = 0;
-  private preferredTab?: "response";
+  private preferredTab?: "response" | "story";
+  private lineStory?: DataStory;
 
   constructor(private readonly extensionUri: vscode.Uri, private readonly store: TraceStore,
     private readonly live: LiveRequests, private readonly selectRequest: (id: string) => Promise<boolean>) {}
 
-  show(preferredTab?: "response"): void {
+  showDataStory(story: DataStory): void {
+    this.lineStory = story;
+    this.show("story");
+  }
+
+  showTrace(): void {
+    this.lineStory = undefined;
+    this.show("story");
+  }
+
+  show(preferredTab?: "response" | "story"): void {
+    if (preferredTab === "response") this.lineStory = undefined;
     this.preferredTab = preferredTab;
     if (this.panel) {
       this.panel.reveal();
@@ -135,6 +157,7 @@ export class InspectorPanel implements vscode.Disposable {
     void this.panel.webview.postMessage({
       type: "snapshot", model: this.lastPayload, revision: ++this.revision, includePackages: this.includePackages,
       preferredTab: this.preferredTab,
+      lineStory: this.lineStory,
       live: this.live.view,
     });
     this.preferredTab = undefined;
@@ -156,7 +179,7 @@ export class InspectorPanel implements vscode.Disposable {
         await this.live.toggle();
         return;
       case "select-request":
-        if (typeof message.id === "string") await this.selectRequest(message.id);
+        if (typeof message.id === "string" && await this.selectRequest(message.id)) this.showTrace();
         return;
       case "delete-request":
         if (typeof message.id === "string") await this.live.remove(message.id);
@@ -167,13 +190,11 @@ export class InspectorPanel implements vscode.Disposable {
     }
     const data = this.store.inspection();
     const model = this.lastPayload;
-    if (!data || !model || data.run.id !== model.runId || message.revision !== this.revision) {
-      return;
-    }
-    if (message.type === "copy" && model.hops.length) {
+    if (message.revision !== this.revision) return;
+    if (message.type === "copy" && model?.hops.length) {
       await vscode.env.clipboard.writeText(model.mermaid);
       void this.panel?.webview.postMessage({ type: "notice", message: "Mermaid copied." });
-    } else if (message.type === "export") {
+    } else if (message.type === "export" && data) {
       await exportTraceLogs(data.run, data.trace, this.includePackages);
     } else if (message.type === "jump") {
       const index = message.index;
@@ -181,28 +202,34 @@ export class InspectorPanel implements vscode.Disposable {
         return;
       }
       let location: SourceLocation | undefined;
-      if (message.source === "hop") {
-        const hop = model.hops[index];
+      const story = this.lineStory ?? model?.story;
+      const fromStory = message.source === "story-entry" || message.source === "story-target" || message.source === "story-step";
+      if (fromStory) {
+        location = message.source === "story-entry" ? story?.entry :
+          message.source === "story-target" ? story?.target : story?.steps[index];
+      } else if (message.source === "hop") {
+        const hop = model?.hops[index];
         location = hop && (message.side === "caller" ? { file: hop.callerFile, line: hop.callerLine }
           : { file: hop.calleeFile, line: hop.calleeLine });
       } else if (message.source === "participant") {
-        location = model.participants[index];
+        location = model?.participants[index];
       } else if (message.source === "sql") {
-        location = model.sql[index];
+        location = model?.sql[index];
       } else if (message.source === "exception") {
-        location = model.failure?.stack[index];
+        location = model?.failure?.stack[index];
       } else if (message.source === "crash") {
-        location = model.failure;
+        location = model?.failure;
       } else if (message.source === "step") {
-        location = model.steps?.[index];
+        location = model?.steps?.[index];
       }
       if (location && path.isAbsolute(location.file)) {
-        const recordedAt = data.run.recordedAt;
+        const run = fromStory && this.lineStory ? undefined : data?.run;
+        const recordedAt = run?.recordedAt;
         if (recordedAt !== undefined && (this.store.isSourceHidden(location.file) || await sourceChanged(location.file, recordedAt))) {
           void this.panel?.webview.postMessage({ type: "notice", message: "This source file changed after the request was recorded." });
           return;
         }
-        if (this.store.run?.id !== data.run.id) return;
+        if (run && this.store.run?.id !== run.id) return;
         const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(location.file));
         if (recordedAt !== undefined && doc.isDirty) {
           void this.panel?.webview.postMessage({ type: "notice", message: "This source file has unsaved changes." });

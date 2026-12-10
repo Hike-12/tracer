@@ -8,6 +8,7 @@ import { InspectorPanel } from "./inspectorPanel";
 import { LiveRequests, RequestRecord } from "./liveRequests";
 import { resolvePython } from "./pythonEnvironment";
 import { RequestSidebar } from "./requestSidebar";
+import { registerShapeCommand } from "./shapeCommand";
 import { runTrace } from "./runnerProcess";
 import { normalizedFilePath, sourceChanged, summarizeResult, TraceStore } from "./traceStore";
 
@@ -229,6 +230,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ...decorations.disposables,
     { dispose: () => run?.abort() },
     registerCodeLens(context),
+    registerShapeCommand(context, inspector, store),
     vscode.commands.registerCommand("inlinetrace.tracePythonTarget", async (uri?: vscode.Uri, version?: number, target?: TraceTarget) => {
       if (!uri || !target) {
         void vscode.window.showInformationMessage("Open a Python route or test and use its InlineTrace CodeLens.");
@@ -254,7 +256,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("inlinetrace.toggleLive", () => live.toggle()),
     vscode.commands.registerCommand("inlinetrace.openTracingTerminal", () => live.openTerminal()),
     vscode.commands.registerCommand("inlinetrace.inspectRequest", async (id: unknown) => {
-      if (typeof id === "string" && await selectRequest(id)) inspector.show();
+      if (typeof id === "string" && await selectRequest(id)) inspector.showTrace();
     }),
     vscode.commands.registerCommand("inlinetrace.deleteRequest", (item?: vscode.TreeItem) => {
       if (item?.contextValue === "inlinetrace.request" && item.id) return live.remove(item.id);

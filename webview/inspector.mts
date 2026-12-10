@@ -1,4 +1,5 @@
 import mermaid from "mermaid";
+import type { DataStory, StoryChange } from "../src/dataStory.js";
 import type { InspectorModel } from "../src/inspectionModel.js";
 import type { LiveRequestView } from "../src/liveRequests.js";
 import type { TraceFailure, ValueTrace } from "../src/traceStore.js";
@@ -17,6 +18,9 @@ const tabs = ["hop", "timeline", "sql", "exception", "response"] as const;
 type Tab = typeof tabs[number];
 
 let model: InspectorModel | undefined;
+let lineStory: DataStory | undefined;
+let view: "story" | "flow" = "story";
+let renderedStory = "";
 let scope = false;
 let revision = 0;
 let diagramRevision = 0;
@@ -71,6 +75,100 @@ function values(item: HTMLElement, captured: Record<string, ValueTrace> | undefi
   const entries = Object.entries(captured ?? {});
   item.append(entries.length ? node("pre", entries.map(([name, value]) => `${name} = ${value.preview}`).join("\n"))
     : node("p", "No local values captured.", "caption"));
+}
+
+function formatChange(change: StoryChange): string {
+  const label = change.kind === "added" ? "+ added" : change.kind === "removed" ? "- removed" : "~ changed";
+  const value = change.value === undefined ? "" : JSON.stringify(change.value);
+  const before = change.before === undefined ? "" : JSON.stringify(change.before);
+  return [label, change.path, [before, value].filter(Boolean).join(" → ")].filter(Boolean).join("  ");
+}
+
+function drawStory(): void {
+  const story = lineStory ?? model?.story;
+  const key = JSON.stringify(story) ?? "";
+  if (key === renderedStory) return;
+  renderedStory = key;
+  const content = element("story");
+  content.replaceChildren();
+  if (!story) {
+    content.append(node("p", "Capture a request or choose Show Data Shape Here in a Python editor.", "empty"));
+    return;
+  }
+  function part(title: string): HTMLElement {
+    const result = node("section", undefined, "story-section");
+    result.append(node("h2", title));
+    content.append(result);
+    return result;
+  }
+  const entry = part("Entry");
+  if (story.entry) {
+    entry.append(sourceButton(`${story.entry.label} · ${pathName(story.entry.file)}:${story.entry.line}`,
+      () => jump("story-entry", 0)));
+  }
+  if (story.entry?.sample !== undefined && story.entry.sample !== null) {
+    entry.append(node("h3", lineStory ? "Sample input JSON" : "Observed input", "caption"),
+      node("pre", JSON.stringify(story.entry.sample, null, 2), "story-json"));
+  } else {
+    entry.append(node("p", lineStory ? "No JSON input could be inferred." : "No JSON input was recorded.", "caption"));
+  }
+  const sequence = part("Step-by-step changes");
+  if (story.steps.length) {
+    const list = node("ol", undefined, "story-steps");
+    for (const [index, step] of story.steps.entries()) {
+      const item = node("li", undefined, "story-step");
+      item.append(sourceButton(`${step.title} · ${pathName(step.file)}:${step.line}`, () => jump("story-step", index)));
+      for (const change of step.changes) {
+        const diff = node("code", formatChange(change), "story-diff");
+        diff.dataset.kind = change.kind;
+        item.append(diff);
+      }
+      list.append(item);
+    }
+    sequence.append(list);
+  } else {
+    sequence.append(node("p", "No line changes are available for this view.", "caption"));
+  }
+  const target = part(lineStory ? "Target line" : "Final state");
+  target.append(sourceButton(`${pathName(story.target.file)}:${story.target.line}${story.target.variable ? " · " + story.target.variable : ""}`,
+    () => jump("story-target", 0)));
+  if (lineStory) {
+    target.append(node("h3", "Sample JSON", "caption"),
+      node("pre", JSON.stringify(story.target.sample ?? null, null, 2), "story-json"));
+  }
+  if (story.target.observed !== undefined) {
+    target.append(node("h3", "Observed runtime value", "caption"),
+      node("pre", JSON.stringify(story.target.observed, null, 2), "story-json"));
+  } else if (!lineStory) {
+    target.append(node("p", "No final value was recorded.", "caption"));
+  }
+  for (const note of story.notes) content.append(node("p", note, "story-note"));
+}
+
+function selectView(selectedView: typeof view, focus = false): void {
+  view = selectedView;
+  for (const name of ["story", "flow"] as const) {
+    const selected = name === view;
+    const tab = button(name + "-view");
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    element(name).hidden = !selected;
+    if (selected && focus) tab.focus();
+  }
+  element("trace-scope").hidden = view !== "flow";
+  button("copy").hidden = view !== "flow";
+  updateHeader();
+  document.querySelector<HTMLElement>(".layout")!.dataset.view = view;
+  if (view === "flow") updateDiagram();
+  else drawStory();
+}
+
+function updateHeader(): void {
+  const showingSample = view === "story" && !!lineStory;
+  element("target").textContent = showingSample ? `${pathName(lineStory!.target.file)}:${lineStory!.target.line}` :
+    model?.target ?? "No trace yet";
+  document.querySelector<HTMLElement>(".metrics")!.hidden = showingSample;
+  button("export").hidden = showingSample;
 }
 
 function showException(failure?: TraceFailure, selectedHop = false): void {
@@ -300,31 +398,7 @@ function fitDiagram(minimum = .35): void {
   }
 }
 
-function snapshot(incoming?: InspectorModel, preferredTab?: Tab): void {
-  const newRun = model?.runId !== incoming?.runId;
-  const stableTimeline = !newRun && active === "timeline" && model?.steps?.length === incoming?.steps?.length;
-  if (newRun) {
-    selected = undefined;
-    renderedSource = "";
-    pendingSource = "";
-    fitNext = true;
-    updateZoom(1, true);
-  }
-  model = incoming;
-  button("response-tab").hidden = !model?.response;
-  button("timeline-tab").hidden = !model?.steps;
-  element("target").textContent = model?.target ?? "No trace yet";
-  element("status").textContent = model?.status ?? "Not run";
-  element("status").dataset.outcome = model?.outcome ?? "";
-  element("duration").textContent = model?.durationMs === undefined ? "-" : `${model.durationMs.toFixed(1)} ms`;
-  element("database").textContent = model ? `${model.queryCount} ${model.queryCount === 1 ? "query" : "queries"} · ${model.queryDurationMs.toFixed(1)} ms` : "-";
-  element("hop-count").textContent = model ? String(model.hops.length) : "";
-  element("sql-count").textContent = model ? String(model.sql.length) : "";
-  button("copy").disabled = !model?.hops.length;
-  button("export").disabled = !model;
-  button("workspace").setAttribute("aria-pressed", String(!scope));
-  button("packages").setAttribute("aria-pressed", String(scope));
-  notice(scope && model && !model.packageCapture ? "Enable inlinetrace.includeLibraries and run again to see package calls." : model?.error);
+function updateDiagram(): void {
   if (!model?.hops.length) {
     ++renderVersion;
     renderedSource = pendingSource = "";
@@ -338,15 +412,47 @@ function snapshot(incoming?: InspectorModel, preferredTab?: Tab): void {
   } else if (model.mermaid !== pendingSource) {
     void render(model.mermaid, model);
   }
+}
+
+function snapshot(incoming?: InspectorModel, preferredTab?: Tab | "story", incomingStory?: DataStory): void {
+  const newRun = model?.runId !== incoming?.runId;
+  const stableTimeline = !newRun && active === "timeline" && model?.steps?.length === incoming?.steps?.length;
+  if (newRun) {
+    selected = undefined;
+    renderedSource = "";
+    pendingSource = "";
+    fitNext = true;
+    updateZoom(1, true);
+  }
+  model = incoming;
+  lineStory = incomingStory;
+  button("response-tab").hidden = !model?.response;
+  button("timeline-tab").hidden = !model?.steps;
+  updateHeader();
+  element("status").textContent = model?.status ?? "Not run";
+  element("status").dataset.outcome = model?.outcome ?? "";
+  element("duration").textContent = model?.durationMs === undefined ? "-" : `${model.durationMs.toFixed(1)} ms`;
+  element("database").textContent = model ? `${model.queryCount} ${model.queryCount === 1 ? "query" : "queries"} · ${model.queryDurationMs.toFixed(1)} ms` : "-";
+  element("hop-count").textContent = model ? String(model.hops.length) : "";
+  element("sql-count").textContent = model ? String(model.sql.length) : "";
+  button("copy").disabled = !model?.hops.length;
+  button("export").disabled = !model;
+  button("workspace").setAttribute("aria-pressed", String(!scope));
+  button("packages").setAttribute("aria-pressed", String(scope));
+  notice(scope && model && !model.packageCapture ? "Enable inlinetrace.includeLibraries and run again to see package calls." : model?.error);
   if (preferredTab === "response" && model?.response) {
+    selectView("flow");
     selectTab("response", true);
-  } else if (newRun && model?.steps) {
-    selectTab("timeline");
+  } else if (preferredTab === "story" || newRun) {
+    selectView("story");
+    selectTab(model?.steps ? "timeline" : "hop");
   } else if ((active === "response" && !model?.response) || (active === "timeline" && !model?.steps)) {
     selectTab("hop");
   } else if (!stableTimeline) {
     drawDetails();
   }
+  if (view === "story") drawStory();
+  else updateDiagram();
 }
 
 let visibleHistory = "";
@@ -400,6 +506,16 @@ button("clear-history").onclick = () => send("clear-history");
 button("workspace").onclick = () => send("scope", { includePackages: false });
 button("packages").onclick = () => send("scope", { includePackages: true });
 button("copy").onclick = () => send("copy");
+for (const name of ["story", "flow"] as const) {
+  const tab = button(name + "-view");
+  tab.onclick = () => selectView(name);
+  tab.onkeydown = (event) => {
+    if (["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) {
+      event.preventDefault();
+      selectView(event.key === "Home" ? "story" : event.key === "End" ? "flow" : name === "story" ? "flow" : "story", true);
+    }
+  };
+}
 button("export").onclick = () => send("export");
 button("zoom-fit").onclick = () => fitDiagram();
 button("zoom-in").onclick = () => updateZoom(zoom * 1.2);
@@ -450,7 +566,7 @@ window.addEventListener("message", (event) => {
   if (event.data?.type === "snapshot") {
     revision = event.data.revision;
     scope = event.data.includePackages;
-    snapshot(event.data.model, event.data.preferredTab);
+    snapshot(event.data.model, event.data.preferredTab, event.data.lineStory);
     requestHistory(event.data.live);
   } else if (event.data?.type === "notice") {
     notice(event.data.message);

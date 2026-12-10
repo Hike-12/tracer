@@ -80,12 +80,19 @@ export function registerCodeLens(context: vscode.ExtensionContext): vscode.Dispo
         if (token.isCancellationRequested || document.version !== version) {
           return [];
         }
-        return targets.filter((target) => target.line > 0 && target.line <= document.lineCount).map((target) =>
-          new vscode.CodeLens(document.lineAt(target.line - 1).range, {
+        return targets.filter((target) => target.line > 0 && target.line <= document.lineCount).flatMap((target) => {
+          const range = document.lineAt(target.line - 1).range;
+          const run = new vscode.CodeLens(range, {
             title: target.kind === "request" ? "Trace Request" : "Trace Test",
             command: "inlinetrace.tracePythonTarget",
             arguments: [document.uri, version, target],
-          }));
+          });
+          return target.kind === "request" ? [run, new vscode.CodeLens(range, {
+            title: "Show Data Shape",
+            command: "inlinetrace.showDataShape",
+            arguments: [document.uri, target.definitionLine],
+          })] : [run];
+        });
       } catch {
         if (cache.get(document) === entry) {
           cache.delete(document);

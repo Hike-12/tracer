@@ -55,13 +55,27 @@ h1 { font: 600 21px/1.35 var(--vscode-editor-font-family); overflow-wrap: anywhe
 .toolbar, .section-bar { min-height: 46px; padding: 4px 14px; display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; }
 .toolbar { border-top: 1px solid var(--border); flex-wrap: wrap; }
 .segment, .actions, .zoom { display: flex; align-items: center; gap: 2px; }
-.segment button[aria-pressed="true"], .tabs button[aria-selected="true"] {
+.segment button[aria-pressed="true"], .segment button[aria-selected="true"] {
   border-bottom-color: var(--link);
   background: var(--selected);
 }
 .primary:not(:disabled) { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
 .primary:not(:disabled):hover { background: var(--vscode-button-hoverBackground); }
-.layout { display: grid; grid-template-columns: minmax(172px, 215px) minmax(0, 1fr) minmax(270px, 318px); min-height: 0; }
+.layout { display: grid; grid-template-columns: minmax(172px, 215px) minmax(0, 1fr); min-height: 0; }
+.flow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(248px, 318px); min-height: 0; min-width: 0; }
+.story { min-width: 0; min-height: 0; overflow: auto; }
+.story-section { padding: 16px clamp(14px, 3vw, 28px); border-bottom: 1px solid var(--border); }
+.story-section h2 { margin-bottom: 8px; }
+.story-section h3 { margin-top: 8px; }
+.story-json { padding: 10px 12px; background: var(--vscode-textCodeBlock-background, var(--hover)); }
+.story-steps { list-style: none; padding: 0; margin: 0; }
+.story-step { padding: 4px 0 8px; border-bottom: 1px solid var(--border); }
+.story-step:last-child { border-bottom: 0; }
+.story-diff { display: block; padding: 2px 4px 2px 12px; overflow-wrap: anywhere; white-space: pre-wrap; font: 12px/1.55 var(--vscode-editor-font-family); }
+.story-diff[data-kind="added"] { color: var(--vscode-gitDecoration-addedResourceForeground, inherit); }
+.story-diff[data-kind="changed"] { color: var(--vscode-gitDecoration-modifiedResourceForeground, inherit); }
+.story-diff[data-kind="removed"] { color: var(--vscode-gitDecoration-deletedResourceForeground, inherit); }
+.story-note { color: var(--muted); padding: 8px clamp(14px, 3vw, 28px); }
 .history { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; border-right: 1px solid var(--border); }
 .request-list { overflow: auto; }
 .request-entry { display: grid; grid-template-columns: minmax(0, 1fr) 44px; border-bottom: 1px solid var(--border); }
@@ -118,15 +132,15 @@ pre { font: 12px/1.55 var(--vscode-editor-font-family); white-space: pre-wrap; o
 .details .empty { padding: 14px; }
 
 @media (max-width: 950px) {
-  .layout { grid-template-columns: minmax(0, 1fr) minmax(240px, 318px); grid-template-rows: minmax(70px, 145px) minmax(0, 1fr); }
+  .layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(70px, 135px) minmax(0, 1fr); }
   .history { grid-column: 1 / -1; border-right: 0; border-bottom: 1px solid var(--border); }
 }
 @media (max-width: 600px) {
   body { height: 100dvh; overflow: auto; grid-template-rows: auto minmax(590px, 1fr); }
-  body:has(#timeline-tab[aria-selected="true"]) { grid-template-rows: auto minmax(390px, 1fr); }
-  .layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(120px, .7fr) minmax(160px, .8fr) minmax(250px, 1.5fr); }
-  .layout:has(#timeline-tab[aria-selected="true"]) { grid-template-rows: minmax(110px, .45fr) minmax(260px, 1fr); }
-  .layout:has(#timeline-tab[aria-selected="true"]) .canvas { display: none; }
+  body:has(.layout[data-view="story"]), body:has(#timeline-tab[aria-selected="true"]) { grid-template-rows: auto minmax(390px, 1fr); }
+  .flow { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(160px, .8fr) minmax(250px, 1.5fr); }
+  .flow:has(#timeline-tab[aria-selected="true"]) { grid-template-rows: minmax(0, 1fr); }
+  .flow:has(#timeline-tab[aria-selected="true"]) .canvas { display: none; }
   .drawer { border-left: 0; border-top: 1px solid var(--border); }
   .summary { padding: 12px 14px; }
 }

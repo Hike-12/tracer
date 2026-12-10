@@ -40,6 +40,10 @@ for number in range(1, 6):
 
 ## Trace a request or test
 
+Right-click a line in a Python function and choose **InlineTrace: Show Data Shape Here**. Select a variable name first to focus the sample on it. **Data Story** follows imports and supported calls back to a route, shows a sample input, and lists field changes through the selected line. It reads unsaved Python buffers, so it can work while the server is stopped. Values from an existing trace appear separately as observed runtime values.
+
+Static results describe one inferred path. Conditions, loop iterations, and calls resolved at runtime can affect the actual result. Use the **Flow** tab for the call diagram and detailed trace panels.
+
 - Select **Trace Request** above a FastAPI, Starlette, Flask, or Django endpoint. Set the path parameters, query string, headers, and JSON body you need, then choose **Send request**. The framework's test client runs the request without a separate server.
 - Select **Trace Test** above a Pytest test to run that test and trace the functions it calls. Install the framework or test dependencies in the Python environment selected in VS Code.
 

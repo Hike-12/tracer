@@ -10,7 +10,7 @@ const root = path.resolve(__dirname, "..");
 
 function loadInspector(vscode = {}, home) {
   const source = buildSync({
-    stdin: { contents: 'export * from "./src/exportLogs"; export * from "./src/inspectionModel"; export * from "./src/ghostText"; export * from "./src/traceStore"; export * from "./src/serverCommand"; export * from "./src/liveRequests";', resolveDir: root },
+    stdin: { contents: 'export * from "./src/exportLogs"; export * from "./src/inspectionModel"; export * from "./src/dataStory"; export * from "./src/ghostText"; export * from "./src/traceStore"; export * from "./src/serverCommand"; export * from "./src/liveRequests";', resolveDir: root },
     write: false, bundle: true, platform: "node", external: ["vscode"],
   }).outputFiles[0].text;
   const module = { exports: {} };
@@ -163,6 +163,25 @@ test("Inspector deduplicates call copies, filters packages, and maps the real so
   assert.equal(workspace.sql[0].hopId, 2);
   assert.match(workspace.mermaid, /p0->>p1:/);
   assert.doesNotMatch(workspace.mermaid, /\n\s*participant injected|<script>|should-not-export/);
+});
+
+test("Data Story keeps the runtime payload, nested mutations, and selected frame values distinct", () => {
+  const { createInspection, observedShape } = loadInspector();
+  const value = (input) => ({ preview: JSON.stringify(input), summary: "fixture" });
+  const snapshot = { ...fixture, requestSample: { quantity: 1 }, steps: [
+    { kind: "call", file: app, line: 4, func: "submit", callId: 1, values: { data: value({ quantity: 1 }) } },
+    { kind: "line", file: app, line: 5, func: "submit", callId: 1, values: { data: value({ quantity: 2, valid: true }) } },
+    { kind: "call", file: repo, line: 4, func: "fetch", callId: 2, values: { data: value({ quantity: 99 }) } },
+    { kind: "line", file: app, line: 8, func: "submit", callId: 1, values: {} },
+  ] };
+  const { story } = createInspection(run, snapshot, false);
+  assert.deepEqual(story.entry.sample, { quantity: 1 });
+  assert.deepEqual(story.steps[1].changes, [
+    { kind: "changed", path: "data.quantity", before: 1, value: 2 },
+    { kind: "added", path: "data.valid", value: true },
+  ]);
+  assert.deepEqual(observedShape(snapshot, { file: app, line: 8, variable: "data" }), { quantity: 2, valid: true });
+  assert.equal(observedShape(snapshot, { file: app, line: 44, variable: "data" }), undefined);
 });
 
 test("Same-named functions in one file keep distinct participant jump targets", () => {
