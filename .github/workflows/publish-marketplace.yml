@@ -19,6 +19,17 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
       - run: npm ci
+      - run: python -m pip install -r test/requirements.txt
       - run: npm test
-      - run: npx --yes @vscode/vsce@4.1.1 publish --oidc
+      - run: npm run test:api
+      - name: Package and verify extension assets
+        run: |
+          npx --yes @vscode/vsce@4.1.1 package --out inlinetrace.vsix
+          for entry in extension/runners/shape_trace.py extension/cursor/inlinetrace.mdc extension/cursor/SKILL.md; do
+            unzip -p inlinetrace.vsix "$entry" > /dev/null
+          done
+      - run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath inlinetrace.vsix

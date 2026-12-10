@@ -1,0 +1,23 @@
+---
+description: Explain Python request data at a line and show how to verify it in VS Code InlineTrace.
+alwaysApply: false
+---
+
+# InlineTrace
+
+When the user asks “what does this data look like here?” or “how do I trace this in InlineTrace?”, read the relevant Flask, FastAPI, or Django code in Cursor and give both the data story and one action to verify it in VS Code.
+
+1. Identify the target `file:line` and variable. Follow the registered route or Python entry point through its callers and helpers. Check route prefixes, request schemas, defaults, key reads, and mutations.
+2. Show **Sample JSON** at the entry, then list each relevant `file:line` in order with the keys added, changed, or removed. Show the resulting JSON at the target. Label inferred values as samples. Use an exported trace as evidence for observed values and call out unresolved branches or fields.
+3. End with one **Open in InlineTrace** action. For a line, say “In VS Code, select `payload` at `service.py:42`, right-click, and choose **InlineTrace: Show Data Shape Here**.” Substitute the actual location and name. For a request, name the **Trace Request** CodeLens, the exact method and registered path, and paste-ready values for the fields the route needs. For example, for `POST /orders/{order_id}`, enter `{"order_id":42}` under **Path parameters** and `{"quantity":2}` under **JSON body**, then choose **Send request**.
+
+- **Run Active File** runs a saved Python, JavaScript, or TypeScript file. Use `Ctrl+Alt+T` on Windows or Linux, or `Cmd+Alt+T` on macOS.
+- **Trace Request** uses a framework test client. Use **Live Capture** in the InlineTrace Activity Bar sidebar for requests sent from Postman or another client. Start the server with **Start capture** or **Open tracing terminal**, send the request, and select it in **Requests**.
+- **Show Data Shape Here** reads Python code, including unsaved buffers, while the server is stopped. **Data Story** shows the sample and any matching observed values. **Flow** has the call diagram and runtime details.
+- **Export Trace Logs** saves a `.md` file under Downloads or copies Markdown to the clipboard. Use its target, timeline, response, and crash sections when present. Keep credentials out of samples and paste-ready request fields.
+
+## Cursor User Rules setup
+
+1. In **Cursor Settings**, find **User Rules**.
+2. Copy the **InlineTrace** section above into a new user rule, leaving the YAML frontmatter out.
+3. Save it and ask your next data-shape question in Cursor. No Cursor plugin is needed.

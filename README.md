@@ -1,76 +1,59 @@
 # InlineTrace
 
-See what your Python, JavaScript, and TypeScript code did on each line. InlineTrace shows values, loop counts, timings, and exceptions beside the source. Hover over a line to expand its values.
+See runtime values beside your code in VS Code. For Python requests, follow the input through each file to the result.
 
-## Install
+## 30-second quickstart
 
-Use VS Code 1.100 or newer. Open the Command Palette and choose **Extensions: Install from VSIX...**, or run this command from the folder containing the package.
+1. In VS Code 1.100 or newer, run **Extensions: Install from VSIX…** and select `inlinetrace-0.4.0.vsix`.
+2. Open a trusted workspace. For Python, use **Python: Select Interpreter** to select the environment where your app's dependencies are installed.
+3. Start with the action that fits your code.
 
-```sh
-code --install-extension inlinetrace-0.3.1.vsix
-```
+| Code | Start here |
+| --- | --- |
+| Flask | Click **Trace Request** above a route, or click **Start capture** in the InlineTrace sidebar and enter `flask --app app run`. |
+| FastAPI | Click **Trace Request** above a route, or click **Start capture** and enter `uvicorn main:app --reload`. |
+| Django | Click **Trace Request** above a supported view, or click **Start capture** and enter `python manage.py runserver`. |
+| Python script | Open the saved script and press `Ctrl+Alt+T` on Windows or Linux, or `Cmd+Alt+T` on macOS. The Command Palette action is **InlineTrace: Run Active File**. |
 
-Python tracing uses the selected Python interpreter. JavaScript and TypeScript tracing require Node.js 22.15 or newer on your PATH. Set `inlinetrace.nodePath` if VS Code needs a specific Node executable.
+Use your project's app module and server command. If you normally run a launcher script, enter that command under **Start capture** or run it in **Open tracing terminal**. Send your request from Postman or another HTTP client and select it in **Requests**. You can pause recording without stopping the server.
 
-## Trace requests from Postman
+JavaScript and TypeScript use the same file shortcut and require Node.js 22.15 or newer. Hover over an inline value for details. Press `Esc` with the editor focused to clear the active trace, or run **InlineTrace: Clear Traces**.
 
-1. Click the **InlineTrace** icon in the Activity Bar. Choose **Start capture** and enter your normal command, such as `python start_market_dashboard.py`, `uvicorn main:app --reload`, `flask --app app run`, or `python manage.py runserver`. InlineTrace uses the selected Python interpreter and remembers the command. Use **Change Server Command** in the Requests view menu to edit it.
-2. If you prefer typing commands in a shell, choose **Open tracing terminal** in the sidebar. Activate your usual environment there if needed, then start or restart the server with your normal command. InlineTrace detects Uvicorn, Flask, and Django servers as they start.
-3. Send requests to the local address from Postman. Finished requests appear in the sidebar. Click one to open its **Timeline**, including input values, line changes, returns, and source links. **Response**, **SQL**, and **Exception** show details for that request.
-4. **Pause capture** keeps the server running. **Resume capture** records new requests. Stop the server from its terminal when you're done.
+## Inspect data at a line
 
-InlineTrace keeps the latest 100 finished requests in VS Code's local workspace storage. Delete a request with its row's delete button, use **Clear** to empty the list, or export the selected request as Markdown with **Export Trace Logs**. The timeline marks requests that exceed the capture limit.
+Right-click a Python line and choose **InlineTrace: Show Data Shape Here**, or click **Show Data Shape** above a supported route. Select a variable name first to focus the sample on it.
 
-After a source file changes, the saved timeline remains available. Run the request again to get inline values and source links for the current file.
+**Data Story** is the default Inspector view. It shows the entry JSON, added, changed, and removed fields, and the sample at the selected line. It reads unsaved Python code and works while the server is stopped. A static story follows one inferred path. Matching runtime values appear separately under **Observed runtime value**.
 
-## Trace a file
+Open **Flow** to see the call diagram and runtime details. For request traces, **Response**, **SQL**, and **Exception** are available there. Use **Export Trace Logs** to copy Markdown or save a `.md` file under Downloads. Review the export before sharing it.
 
-1. Open a saved file in a workspace you trust.
-2. Press `Ctrl+Alt+T` on Windows or Linux, or `Cmd+Alt+T` on macOS. You can also run **InlineTrace: Run Active File** from the Command Palette.
-3. Hover over a traced line to inspect its values, loop samples, or timings. Open another file reached during the run to see its trace.
-4. Press `Esc` with the editor focused to clear the run. Closing the last tab for a file clears its inline previews.
+## Trace one request or test
 
-For example, save and trace this Python file. The loop body shows five executions and the final total.
+**Trace Request** uses your framework's test client. For `POST /orders/{order_id}`, enter `{"order_id":42}` under **Path parameters** and `{"quantity":2}` under **JSON body**, then choose **Send request**. Supply query parameters or headers if the route needs them.
 
-```python
-total = 0
-for number in range(1, 6):
-    total += number
-```
+Click **Trace Test** above a Pytest test to trace the functions it calls. Requests and tests use the app's normal database and filesystem access, so select your development configuration.
 
-## Trace a request or test
+## Cursor Integration (No Plugin Needed)
 
-Right-click a line in a Python function and choose **InlineTrace: Show Data Shape Here**. Select a variable name first to focus the sample on it. **Data Story** follows imports and supported calls back to a route, shows a sample input, and lists field changes through the selected line. It reads unsaved Python buffers, so it can work while the server is stopped. Values from an existing trace appear separately as observed runtime values.
+Edit your code in Cursor and inspect the same workspace in VS Code with InlineTrace.
 
-Static results describe one inferred path. Conditions, loop iterations, and calls resolved at runtime can affect the actual result. Use the **Flow** tab for the call diagram and detailed trace panels.
+1. In **Cursor Settings**, find **User Rules**.
+2. Paste the **InlineTrace** section from [cursor/inlinetrace.mdc](./cursor/inlinetrace.mdc) into a new user rule, leaving the YAML frontmatter out.
+3. Save it, then ask “what does this data look like here?” Cursor should give a sample JSON story and one exact action to verify it in VS Code.
 
-- Select **Trace Request** above a FastAPI, Starlette, Flask, or Django endpoint. Set the path parameters, query string, headers, and JSON body you need, then choose **Send request**. The framework's test client runs the request without a separate server.
-- Select **Trace Test** above a Pytest test to run that test and trace the functions it calls. Install the framework or test dependencies in the Python environment selected in VS Code.
-
-For `GET /orders/{order_id}`, enter `{"order_id":42}` under **Path parameters** to trace a request for order 42.
-
-Requests and tests run your code with its normal filesystem and database access. Choose a development configuration for code that writes data.
-
-## Inspect or export a run
-
-Open **InlineTrace: Open Flow Inspector** from the Command Palette or the status bar. Click a participant or arrow to jump to its source. The diagram works offline. For an HTTP request, use the **Response** tab to read the body and **SQL** to see the statements executed during the request.
-
-Use **Export Trace Logs** to copy Markdown to your clipboard or save it under Downloads. InlineTrace masks values for recognized secret names. Review a trace before sharing it outside your workspace.
+For a project skill, copy [cursor/SKILL.md](./cursor/SKILL.md) to `.cursor/skills/inlinetrace/SKILL.md` in your app repository. To use the `.mdc` as a project rule, copy it to `.cursor/rules/inlinetrace.mdc`.
 
 ## Settings
 
 | Setting | Default | What it changes |
 | --- | --- | --- |
-| `inlinetrace.maxValueLength` | `60` | Limits inline preview length. Split editors use shorter previews. |
-| `inlinetrace.runOnSave` | `false` | Runs the saved file after each save. |
-| `inlinetrace.timeoutMs` | `5000` | Sets the time limit for a file trace. |
-| `inlinetrace.pythonTargetTimeoutMs` | `15000` | Sets the time limit for a Python request or test trace. |
-| `inlinetrace.includeLibraries` | `false` | Records library calls for the inspector's **Include Packages** filter. |
-| `inlinetrace.pythonApp` | Empty | Sets a Flask or ASGI entrypoint such as `orders.main:app`. |
-| `inlinetrace.djangoSettingsModule` | Empty | Sets the Django settings module, such as `orders.settings`. |
+| `inlinetrace.runOnSave` | `false` | Traces each saved Python, JavaScript, or TypeScript file on save. |
+| `inlinetrace.maxValueLength` | `60` | Limits inline preview length from 1 to 240 characters. Split editors use shorter previews. |
+| `inlinetrace.timeoutMs` | `5000` | Time limit for a file trace in milliseconds. |
+| `inlinetrace.pythonTargetTimeoutMs` | `15000` | Time limit for a Python request or test trace, including startup or collection. |
+| `inlinetrace.includeLibraries` | `false` | Records library calls for the **Include Packages** filter. |
+| `inlinetrace.pythonApp` | Empty | Overrides Flask or ASGI app discovery with a value like `orders.main:app` or `orders.main:create_app()`. |
+| `inlinetrace.djangoSettingsModule` | Empty | Overrides Django settings discovery with a module like `orders.settings`. |
+| `inlinetrace.nodePath` | `node` | Selects the Node.js executable for JavaScript and TypeScript tracing. |
 
-See [PUBLISH.md](./PUBLISH.md) for release instructions.
-
-## License
-
-InlineTrace is available under the [MIT license](./LICENSE.txt). Bundled dependencies retain their own licenses.
+See [PUBLISH.md](./PUBLISH.md) for packaging and release instructions. InlineTrace is available under the [MIT license](./LICENSE.txt).
