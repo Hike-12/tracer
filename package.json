@@ -2,7 +2,7 @@
   "name": "inlinetrace",
   "displayName": "InlineTrace",
   "description": "See Python, JavaScript, and TypeScript runtime values beside your code.",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "publisher": "Aliqyaan",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -93,7 +93,7 @@
           "minimum": 1,
           "maximum": 240,
           "default": 60,
-          "description": "Maximum length of an inline trace preview. Split editors use shorter previews. Hover over a line to see the full captured values."
+          "description": "How many characters to show beside a line. Hover for more. Split editors show shorter previews."
         },
         "inlinetrace.timeoutMs": {
           "type": "integer",

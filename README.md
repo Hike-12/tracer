@@ -1,29 +1,24 @@
 # InlineTrace
 
-See runtime values beside your code in VS Code. For Python requests, follow the input through each file to the result.
+Send a request from Postman and see which lines ran, what changed, and what your API returned.
 
 ## 30-second quickstart
 
-1. In VS Code 1.100 or newer, run **Extensions: Install from VSIX…** and select `inlinetrace-0.4.0.vsix`.
-2. Open a trusted workspace. For Python, use **Python: Select Interpreter** to select the environment where your app's dependencies are installed.
-3. Start with the action that fits your code.
+In VS Code 1.100 or newer, install `inlinetrace-0.4.1.vsix` with **Extensions: Install from VSIX…**. Open your project and select the Python environment you use to run it.
 
-| Code | Start here |
-| --- | --- |
-| Flask | Click **Trace Request** above a route, or click **Start capture** in the InlineTrace sidebar and enter `flask --app app run`. |
-| FastAPI | Click **Trace Request** above a route, or click **Start capture** and enter `uvicorn main:app --reload`. |
-| Django | Click **Trace Request** above a supported view, or click **Start capture** and enter `python manage.py runserver`. |
-| Python script | Open the saved script and press `Ctrl+Alt+T` on Windows or Linux, or `Cmd+Alt+T` on macOS. The Command Palette action is **InlineTrace: Run Active File**. |
+1. Open **InlineTrace** in the left sidebar and click **Start capture**.
+2. Enter your usual server command, such as `python start_market_dashboard.py`, `flask --app app run`, `uvicorn main:app --reload`, or `python manage.py runserver`.
+3. Send a request from Postman. Click it under **Requests** to follow its data through your files.
 
-Use your project's app module and server command. If you normally run a launcher script, enter that command under **Start capture** or run it in **Open tracing terminal**. Send your request from Postman or another HTTP client and select it in **Requests**. You can pause recording without stopping the server.
+**Pause capture** leaves the server running. The sidebar keeps the latest 100 requests. Click an older request to stay on it, or the newest one to follow incoming requests. Delete a request in the sidebar or use **Export Trace Logs** to keep a copy. To start your server by hand, choose **Open tracing terminal** and run your command there.
 
-JavaScript and TypeScript use the same file shortcut and require Node.js 22.15 or newer. Hover over an inline value for details. Press `Esc` with the editor focused to clear the active trace, or run **InlineTrace: Clear Traces**.
+**Tracing a script?** Open the saved file and press `Ctrl+Alt+T` (`Cmd+Alt+T` on macOS), or run **InlineTrace: Run Active File**. This works for Python, JavaScript, and TypeScript. JavaScript and TypeScript require Node.js 22.15 or newer. Hover over a value for details or press `Esc` in the editor to clear the trace.
 
 ## Inspect data at a line
 
 Right-click a Python line and choose **InlineTrace: Show Data Shape Here**, or click **Show Data Shape** above a supported route. Select a variable name first to focus the sample on it.
 
-**Data Story** is the default Inspector view. It shows the entry JSON, added, changed, and removed fields, and the sample at the selected line. It reads unsaved Python code and works while the server is stopped. A static story follows one inferred path. Matching runtime values appear separately under **Observed runtime value**.
+**Data Story** opens first. It shows the input, the fields that changed, and the value at your line. **Sample JSON** is an example built from the code and works with the server stopped or the file unsaved. **Recorded value** comes from a matching trace. Large collections show a preview. Large integer IDs are shown as text to preserve their digits.
 
 Open **Flow** to see the call diagram and runtime details. For request traces, **Response**, **SQL**, and **Exception** are available there. Use **Export Trace Logs** to copy Markdown or save a `.md` file under Downloads. Review the export before sharing it.
 
