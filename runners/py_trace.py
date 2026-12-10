@@ -24,6 +24,7 @@ SECRET_TEXT = re.compile(
 MAX_LINES = 2000
 MAX_VALUES = 12
 MAX_CALLS = 300
+NO_BODY = object()
 SQL_LITERALS = re.compile(
     r"""--[^\r\n]*|/\*[\s\S]*?(?:\*/|$)|\$(?P<tag>\w*)\$[\s\S]*?(?:\$(?P=tag)\$|$)|"""
     r"""'(?:''|\\[\s\S]|[^'\\])*(?:'|$)|"(?:""|\\[\s\S]|[^"\\])*(?:"|$)|"""
@@ -94,13 +95,36 @@ def return_offsets(code):
             if instruction.opname in {"RETURN_VALUE", "RETURN_CONST"}}
 
 
+def source_filter(roots, include_libraries, runner_file):
+    def prefix(directory):
+        return os.path.normcase(os.path.realpath(directory)).rstrip(os.sep) + os.sep
+
+    workspace = tuple(prefix(root) for root in roots)
+    system = tuple(prefix(root) for root in {sys.prefix, sys.base_prefix} if root)
+    runners = {os.path.normcase(os.path.realpath(os.path.join(os.path.dirname(__file__), name)))
+               for name in ("py_trace.py", "live_trace.py", "api_trace.py", "python_targets.py")}
+    runners.add(os.path.normcase(os.path.realpath(runner_file)))
+
+    @lru_cache(maxsize=4096)
+    def file_for(filename):
+        if not filename or filename.startswith("<"):
+            return None
+        file = os.path.realpath(filename)
+        key = os.path.normcase(file)
+        if key in runners:
+            return None
+        library = key.startswith(system) or any(part in {".venv", "venv", "site-packages", "dist-packages", ".git"}
+                                                for part in key.split(os.sep))
+        if library:
+            return file if include_libraries else None
+        return file if key.startswith(workspace) else None
+
+    return file_for
+
+
 class Trace:
-    def __init__(self, roots, include_libraries, prefix, output, runner_file):
-        self.roots = [os.path.normcase(os.path.realpath(root)).rstrip(os.sep) + os.sep for root in roots]
-        self.system = tuple(os.path.normcase(os.path.realpath(root)).rstrip(os.sep) + os.sep
-                            for root in {sys.prefix, sys.base_prefix} if root)
-        self.include_libraries = include_libraries
-        self.runner_files = {os.path.normcase(os.path.realpath(file)) for file in (__file__, runner_file)}
+    def __init__(self, roots, include_libraries, prefix, output, runner_file, file_for=None):
+        self.file_for = file_for or source_filter(roots, include_libraries, runner_file)
         self.prefix = prefix
         self.output = output
         self.files = {}
@@ -116,33 +140,21 @@ class Trace:
         self.exception_origins = {}
         self.capturing = True
         self.result = None
-        self.request_sample = None
+        self.request_sample = NO_BODY
         self.steps = None
+        self.event_order = 0
         self.step_limit = 300
         self.truncated = False
         self.error = None
         self.secrets = set()
+        self.ordered_secrets = ()
         self.last_publish = 0.0
         self.lock = threading.RLock()
-        self.file_for = lru_cache(maxsize=4096)(self.file_for)
-
-    def file_for(self, filename):
-        if not filename or filename.startswith("<"):
-            return None
-        file = os.path.realpath(filename)
-        key = os.path.normcase(file)
-        if key in self.runner_files:
-            return None
-        project = any(key.startswith(root) for root in self.roots)
-        library = (key.startswith(self.system) or
-                   any(part in {".venv", "venv", "site-packages", "dist-packages", ".git"}
-                       for part in key.split(os.sep)))
-        if (project and not library) or (self.include_libraries and library):
-            return file
-        return None
 
     def file(self, file):
-        return self.files.setdefault(file, {"lines": {}, "calls": []})
+        if file not in self.files:
+            self.files[file] = {"lines": {}, "calls": []}
+        return self.files[file]
 
     def row(self, file, line):
         if line <= 0:
@@ -156,16 +168,18 @@ class Trace:
         return lines[line]
 
     def hide(self, value):
-        if type(value) is str and 3 <= len(value) <= 512 and len(self.secrets) < 128:
+        if type(value) is str and 3 <= len(value) <= 512 and len(self.secrets) < 128 and value not in self.secrets:
             self.secrets.add(value)
+            self.ordered_secrets = tuple(sorted(self.secrets, key=len, reverse=True))
 
     def scrub_known(self, text):
-        for secret in sorted(self.secrets, key=len, reverse=True):
+        for secret in self.ordered_secrets:
             text = text.replace(secret, "***")
         return text
 
     def scrub(self, text):
-        return SECRET_TEXT.sub(r"\g<1>***", self.scrub_known(text))
+        text = self.scrub_known(text)
+        return SECRET_TEXT.sub(r"\g<1>***", text) if ":" in text or "=" in text else text
 
     def safe_value(self, value, depth=0):
         kind = type(value)
@@ -176,10 +190,12 @@ class Trace:
         if kind is float:
             return value if math.isfinite(value) else str(value)
         if kind is int:
-            return value if value.bit_length() < 512 else "<large int>"
+            if value.bit_length() > 53:
+                return str(value) if value.bit_length() < 512 else "<large int>"
+            return value
         if kind is bytes:
             return "<bytes({})>".format(len(value))
-        if any(kind is primitive for primitive in (list, tuple, set, frozenset, dict)):
+        if kind is list or kind is tuple or kind is set or kind is frozenset or kind is dict:
             if depth >= 3:
                 return "<{}({})>".format(kind.__name__, len(value))
             if kind is dict:
@@ -213,11 +229,16 @@ class Trace:
             return {"summary": "***", "preview": "***"}
         safe = self.safe_value(value)
         kind = type(value)
-        if any(kind is primitive for primitive in (list, tuple, dict, set, frozenset, bytes)):
+        if kind is list or kind is tuple or kind is dict or kind is set or kind is frozenset or kind is bytes:
             summary = "{}({})".format(kind.__name__, len(value))
         else:
             summary = json.dumps(safe, ensure_ascii=False, separators=(",", ":")) if type(safe) is dict else repr(safe)
-        preview = json.dumps(safe, indent=2, ensure_ascii=True) if isinstance(safe, (list, dict)) else repr(safe)
+        if type(safe) is str:
+            preview = json.dumps(safe, ensure_ascii=False)
+        elif isinstance(safe, (list, dict)):
+            preview = json.dumps(safe, indent=2, ensure_ascii=True)
+        else:
+            preview = summary
         return {"summary": truncate(summary, 80), "preview": truncate(preview, 1200)}
 
     def locals(self, frame, arguments=False):
@@ -245,7 +266,7 @@ class Trace:
                     "durationMs": (now - self.started) * 1000}
         if self.result is not None:
             snapshot["result"] = self.result
-        if self.request_sample is not None:
+        if self.request_sample is not NO_BODY:
             snapshot["requestSample"] = self.request_sample
         if self.steps is not None:
             snapshot["steps"] = self.steps
@@ -256,6 +277,24 @@ class Trace:
             snapshot["failure"] = self.failure
         return snapshot
 
+    def scrub_snapshot(self, value, key=""):
+        if key == "requestSample":
+            return self.scrub_sample(value)
+        if isinstance(value, dict):
+            return {name: self.scrub_snapshot(item, name) for name, item in value.items()}
+        if isinstance(value, list):
+            return [self.scrub_snapshot(item, key) for item in value]
+        if isinstance(value, str) and key in {"summary", "preview", "bodyPreview", "message", "exception", "path", "statement"}:
+            return self.scrub_known(value)
+        return value
+
+    def scrub_sample(self, value):
+        if type(value) is dict:
+            return {self.scrub_known(name): self.scrub_sample(item) for name, item in value.items()}
+        if type(value) is list:
+            return [self.scrub_sample(item) for item in value]
+        return self.scrub_known(value) if type(value) is str else value
+
     def publish(self, outcome="running"):
         now = time.perf_counter()
         if outcome == "running" and now - self.last_publish < 0.15:
@@ -265,6 +304,8 @@ class Trace:
                 return
             self.last_publish = now
             snapshot = self.snapshot(outcome, now)
+            if self.secrets:
+                snapshot = self.scrub_snapshot(snapshot)
             payload = json.dumps(snapshot, ensure_ascii=True, separators=(",", ":"))
             self.output.write(self.prefix + payload + "\n")
             self.output.flush()
@@ -275,8 +316,8 @@ class Trace:
         row = self.row(state["file"], state["line"])
         current = self.locals(frame)
         previous = state["values"]
+        changed = {name: value for name, value in current.items() if previous.get(name) != value}
         if row is not None:
-            changed = {name: value for name, value in current.items() if previous.get(name) != value}
             row["count"] += 1
             row["elapsedMs"] += (now - state["line_at"]) * 1000
             row["values"] = dict(itertools.islice(changed.items(), MAX_VALUES))
@@ -292,8 +333,9 @@ class Trace:
                 row["last"].pop(0)
         step = state.pop("step", None)
         if step is not None:
-            if row is not None:
-                step["values"] = row["values"]
+            self.event_order += 1
+            step["order"] = self.event_order
+            step["values"] = changed
             removed = sorted(previous.keys() - current.keys())
             if removed:
                 step["removed"] = removed
@@ -311,6 +353,9 @@ class Trace:
             return None
         step = {"kind": kind, "file": state["file"], "line": line,
                 "func": state["frame"].f_code.co_name, "callId": state["id"]}
+        if kind != "line":
+            self.event_order += 1
+            step["order"] = self.event_order
         if values:
             step["values"] = values
         self.steps.append(step)
@@ -440,6 +485,11 @@ class Trace:
             self.publish()
             return self.trace
 
+    def trace_current_thread(self):
+        self.capturing = True
+        sys.settrace(self.trace)
+        sys.setprofile(self.profile)
+
     def profile(self, frame, event, arg):
         if not self.capturing:
             return
@@ -452,8 +502,10 @@ class Trace:
             driver = "SQLite"
             statement = getattr(self.db, "statement", None)
         elif event in {"call", "return"}:
-            module = frame.f_globals.get("__name__", "")
             name = frame.f_code.co_name
+            if name not in {"_execute", "_executemany", "do_execute", "do_execute_no_params", "do_executemany"}:
+                return
+            module = frame.f_globals.get("__name__", "")
             if not isinstance(module, str):
                 return
             django = module == "django.db.backends.utils" and name in {"_execute", "_executemany"}
@@ -559,7 +611,7 @@ def wrap_sqlite(trace):
     return restore
 
 
-def run_traced(file, roots, timeout_ms, include_libraries, operation, runner_file=__file__):
+def run_traced(file, roots, timeout_ms, include_libraries, operation, runner_file=__file__, defer_capture=False):
     file = os.path.abspath(file)
     seconds = max(0.001, int(timeout_ms) / 1000)
     prefix = os.environ.pop("INLINETRACE_PREFIX", "inlinetrace ")
@@ -602,10 +654,11 @@ def run_traced(file, roots, timeout_ms, include_libraries, operation, runner_fil
 
     atexit.register(finish)
     try:
+        trace.capturing = not defer_capture
         threading.settrace(trace.trace)
         threading.setprofile(trace.profile)
-        sys.settrace(trace.trace)
-        sys.setprofile(trace.profile)
+        if not defer_capture:
+            trace.trace_current_thread()
         if operation(trace, file) is False:
             outcome = "error"
     except SystemExit as error:
@@ -619,7 +672,7 @@ def run_traced(file, roots, timeout_ms, include_libraries, operation, runner_fil
         sys.setprofile(None)
         with trace.lock:
             if runner_file != __file__:
-                trace.error = truncate(trace.scrub("{}: {}".format(type(error).__name__, error)), 500)
+                trace.error = truncate("{}: {}".format(type(error).__name__, trace.exception_message(error, 500)), 500)
             if isinstance(error, SyntaxError) and error.filename and error.lineno:
                 filename = os.path.realpath(error.filename)
                 trace.exception(filename, error.lineno, error)

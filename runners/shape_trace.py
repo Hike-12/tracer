@@ -11,6 +11,7 @@ import sys
 import tokenize
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
+from itertools import chain, islice
 from pathlib import Path
 
 
@@ -59,7 +60,7 @@ def display(value, depth=0):
         return None
     if isinstance(value, dict):
         return {str(key): "***" if SECRET.search(str(key)) else display(item, depth + 1)
-                for key, item in list(value.items())[:48]}
+                for key, item in islice(value.items(), 48)}
     if isinstance(value, list):
         return [display(item, depth + 1) for item in value[:8]]
     if type(value) is str:
@@ -94,6 +95,7 @@ class Function:
     node: object
     owner: str = ""
     imports: dict = field(default_factory=dict)
+    calls: list = field(default_factory=list)
 
     def location(self, line=None):
         return {"file": str(self.module.file), "line": line or self.node.lineno, "func": self.node.name}
@@ -106,20 +108,27 @@ class Module:
         self.tree = tree
         self.imports = self.bindings(tree.body)
         self.functions = {}
+        self.calls = [node for node in block_nodes(tree.body) if isinstance(node, ast.Call)]
         self.classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
         for node in tree.body:
             if isinstance(node, FUNCTION):
-                self.functions[node.name] = Function(self, node, imports=self.bindings(block_nodes(node.body)))
+                self.add_function(node)
             if isinstance(node, ast.ClassDef):
                 for method in node.body:
                     if isinstance(method, FUNCTION):
-                        self.functions[node.name + "." + method.name] = Function(
-                            self, method, node.name, self.bindings(block_nodes(method.body)))
+                        self.add_function(method, node.name)
 
-    def bindings(self, nodes):
+    def add_function(self, node, owner=""):
+        calls = []
+        imports = self.bindings(block_nodes(node.body), calls)
+        self.functions[(owner + "." if owner else "") + node.name] = Function(self, node, owner, imports, calls)
+
+    def bindings(self, nodes, calls=None):
         result = {}
         for node in nodes:
-            if isinstance(node, ast.Import):
+            if calls is not None and isinstance(node, ast.Call):
+                calls.append(node)
+            elif isinstance(node, ast.Import):
                 for name in node.names:
                     result[name.asname or name.name.split(".")[0]] = name.name if name.asname else name.name.split(".")[0]
             elif isinstance(node, ast.ImportFrom):
@@ -254,10 +263,8 @@ class Project:
         callers = defaultdict(list)
         routes = {}
         for module in dict.fromkeys(self.modules.values()):
-            nodes = [*block_nodes(module.tree.body), *(node for function in module.functions.values()
-                      for node in block_nodes(function.node.body))]
-            for call in nodes:
-                if not isinstance(call, ast.Call) or not call.args or qualified(call.func).split(".")[-1] not in {"include_router", "register_blueprint"}:
+            for call in chain(module.calls, *(function.calls for function in module.functions.values())):
+                if not call.args or qualified(call.func).split(".")[-1] not in {"include_router", "register_blueprint"}:
                     continue
                 symbol = qualified(call.args[0])
                 root, dot, attr = symbol.partition(".")
@@ -269,13 +276,12 @@ class Project:
                 label = self.route(function)
                 if label:
                     routes[function] = label
-                for node in block_nodes(function.node.body):
-                    if isinstance(node, ast.Call):
-                        callee = self.resolve(module, node.func, "functions", function)
-                        if callee:
-                            callers[callee].append((function, node))
-            for node in block_nodes(module.tree.body):
-                if isinstance(node, ast.Call) and qualified(node.func).split(".")[-1] in {"path", "re_path"} and len(node.args) >= 2:
+                for node in function.calls:
+                    callee = self.resolve(module, node.func, "functions", function)
+                    if callee:
+                        callers[callee].append((function, node))
+            for node in module.calls:
+                if qualified(node.func).split(".")[-1] in {"path", "re_path"} and len(node.args) >= 2:
                     view = self.resolve(module, node.args[1], "functions")
                     if view and isinstance(node.args[0], ast.Constant):
                         routes.setdefault(view, "Django /" + text(node.args[0]).lstrip("/"))
@@ -464,6 +470,8 @@ class Simulator:
             return UNKNOWN
         self.depth += 1
         try:
+            if self.report and function is self.target and self.line < function.node.body[0].lineno:
+                raise Reached(values)
             self.block(function, function.node.body, values)
             return UNKNOWN
         except Returned as returned:
@@ -669,13 +677,13 @@ class Simulator:
 
     def block(self, function, nodes, values):
         for node in nodes:
-            if self.report and function is self.target and node.lineno > self.line:
+            if self.report and function is self.target and node.lineno == self.line and hasattr(node, "body"):
                 raise Reached(values)
             self.operations += 1
             if self.operations > 3500:
                 self.project.notes.add("The static analysis reached its operation limit.")
                 raise Returned(UNKNOWN)
-            before = {name: display(value) for name, value in values.items() if isinstance(value, (dict, list))}
+            before = {name: display(value) for name, value in values.items()} if self.report else {}
             step_count = len(self.steps)
             returned = UNKNOWN
             if isinstance(node, (ast.Assign, ast.AnnAssign)):
@@ -706,11 +714,18 @@ class Simulator:
             elif isinstance(node, (ast.With, ast.AsyncWith)):
                 self.block(function, node.body, values)
             elif isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
-                self.project.notes.add("Loop bodies are sampled once.")
-                if not isinstance(node, ast.While):
+                if isinstance(node, ast.While):
+                    runs = self.value(function, values, node.test)
+                else:
                     sequence = self.value(function, values, node.iter)
-                    self.assign(function, values, node.target, sequence[0] if isinstance(sequence, list) and sequence else UNKNOWN)
-                self.block(function, node.body, values)
+                    runs = bool(sequence) if isinstance(sequence, (dict, list, str)) else UNKNOWN
+                    if runs is not False:
+                        self.assign(function, values, node.target, sequence[0] if isinstance(sequence, list) and sequence else UNKNOWN)
+                if runs is UNKNOWN or runs:
+                    self.project.notes.add("The sample shows one loop iteration.")
+                    self.block(function, node.body, values)
+                else:
+                    self.block(function, node.orelse, values)
             elif isinstance(node, ast.Try):
                 if any(self.leads_to_target(function, handler.body) for handler in node.handlers):
                     chosen = next(handler.body for handler in node.handlers if self.leads_to_target(function, handler.body))
@@ -723,20 +738,18 @@ class Simulator:
                 if self.report and function is self.target and node.lineno <= self.line <= node.end_lineno:
                     raise Reached(values)
                 raise Returned(UNKNOWN)
-            after = {name: display(value) for name, value in values.items() if isinstance(value, (dict, list))}
-            changes = diffs(before, after)
+            changes = diffs(before, {name: display(value) for name, value in values.items()}) if self.report else []
             if len(self.steps) != step_count and not isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Delete)):
                 changes = []
             if changes:
                 self.record(function, node.lineno, "Update sample", changes)
             if isinstance(node, ast.Return):
                 self.record(function, node.lineno, "Return from " + function.node.name)
-            if self.report and function is self.target and node.lineno <= self.line <= node.end_lineno:
+            if self.report and function is self.target and (node.lineno == self.line or
+                    not hasattr(node, "body") and node.lineno <= self.line <= node.end_lineno):
                 raise Reached(values, returned if isinstance(node, ast.Return) else UNKNOWN)
             if isinstance(node, ast.Return):
                 raise Returned(returned)
-        if self.report and function is self.target:
-            raise Reached(values)
 
 
 def analyze(args):
@@ -746,11 +759,11 @@ def analyze(args):
     if not roots:
         roots = [file.parent]
     if not any(root in file.parents for root in roots):
-        return {"target": {"file": str(file), "line": line, "sample": None}, "steps": [],
+        return {"target": {"file": str(file), "line": line}, "steps": [],
                 "notes": ["The selected file is outside the workspace roots."]}
     overlays = {str(Path(name).resolve()): source for name, source in args.get("overlays", {}).items() if isinstance(source, str)}
     project = Project(roots, file, overlays)
-    target_location = {"file": str(file), "line": line, "sample": None}
+    target_location = {"file": str(file), "line": line}
     if project.target is None:
         return {"target": target_location, "steps": [], "notes": ["Python syntax could not be read here."]}
     candidates = [function for function in project.target.functions.values()
@@ -779,7 +792,9 @@ def analyze(args):
             if variable:
                 if variable not in reached.values:
                     project.notes.add("That variable was not available at the selected line.")
-                target_location.update(variable=variable, sample=display(reached.values.get(variable, UNKNOWN)))
+                target_location["variable"] = variable
+                if reached.values.get(variable, UNKNOWN) is not UNKNOWN:
+                    target_location["sample"] = display(reached.values[variable])
     return {"entry": {**entry.location(), "label": route or entry.node.name, "sample": simulator.entry_json()},
             "steps": simulator.steps, "target": target_location, "notes": sorted(project.notes)}
 

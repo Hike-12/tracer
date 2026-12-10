@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const { once } = require("node:events");
 const fs = require("node:fs/promises");
 const net = require("node:net");
@@ -79,6 +79,32 @@ function order(trace, names) {
     index = next;
   }
 }
+
+test("WSGI streams keep their own request when a server alternates between them", () => {
+  const source = `import json, sys, tempfile
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from live_trace import active_request, wrap_wsgi
+def app(_, environ, start):
+    start("200 OK", [("Content-Type", "text/plain")])
+    for i in range(2):
+        assert active_request.get().path == environ["PATH_INFO"]
+        yield environ["PATH_INFO"].encode()
+with tempfile.TemporaryDirectory() as directory:
+    Path(directory, "capture").write_text("test")
+    wrapped = wrap_wsgi(app, {"directory": directory, "roots": [directory], "includeLibraries": False})
+    streams = [wrapped(None, {"REQUEST_METHOD": "GET", "PATH_INFO": path}, lambda *args: None) for path in ("/a", "/b")]
+    for _ in range(2):
+        for stream in streams:
+            next(stream)
+            assert active_request.get() is None
+    for stream in streams:
+        list(stream)
+    results = [json.loads(file.read_text())["snapshot"]["result"] for file in Path(directory).glob("*.json")]
+    assert sorted((r["path"],r["bodyPreview"]) for r in results) == [("/a","/a/a"),("/b","/b/b")]`;
+  const result = spawnSync(python, ["-B", "-c", source, runners], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+});
 
 test("FastAPI live capture handles overlapping HTTP requests, worker threads, and pause", async (t) => {
   const server = await launch(t, "fastapi", (port) => ["-m", "uvicorn", "main:app", "--port", String(port)]);

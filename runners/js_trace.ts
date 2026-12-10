@@ -22,8 +22,8 @@ interface Frame {
   locals?: Values;
 }
 
-const secretName = /KEY|SECRET|TOKEN|PASSWORD|AUTH/i;
-const secretText = /\b([\w-]*(?:key|secret|token|password|auth)[\w-]*["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi;
+const secretName = /KEY|SECRET|TOKEN|PASSWORD|AUTH|COOKIE/i;
+const secretText = /\b([\w-]*(?:key|secret|token|password|auth|cookie)[\w-]*["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi;
 const supported = /\.[cm]?[jt]s$/i;
 const truncate = (value: string, length: number) => value.length > length ? `${value.slice(0, length - 1)}…` : value;
 
@@ -91,6 +91,8 @@ function traceRuntime(prefix: string, timeoutMs: number, projectFile: (file: str
     if (typeof value === "bigint") {
       return `${truncate(String(value), 64)}n`;
     }
+    if (typeof value === "number" && !Number.isFinite(value)) return String(value);
+    if (depth > 0 && value === undefined) return "<undefined>";
     if (typeof value === "symbol") {
       return "<symbol>";
     }
@@ -146,6 +148,7 @@ function traceRuntime(prefix: string, timeoutMs: number, projectFile: (file: str
       return { summary: "***", preview: "***" };
     }
     const safe = compact(value, 0);
+    if (typeof value === "number" && !Number.isFinite(value)) return { summary: String(value), preview: String(value) };
     const preview = JSON.stringify(safe, null, 2) ?? "undefined";
     const object = safe !== null && typeof safe === "object";
     const summary = Array.isArray(safe) ? `Array(${(value as unknown[]).length})`
@@ -199,7 +202,7 @@ function traceRuntime(prefix: string, timeoutMs: number, projectFile: (file: str
     }
     frame.locals = values(line.bindings);
     const updated = Object.entries(frame.locals).filter(([name, value]) =>
-      !Object.hasOwn(line.before, name) || line.before[name].preview !== value.preview);
+      !Object.hasOwn(line.before, name) || line.before[name].preview !== value.preview || line.before[name].summary !== value.summary);
     target.values = Object.fromEntries(updated.slice(0, 12));
     target.count++;
     target.elapsedMs += now - line.at;

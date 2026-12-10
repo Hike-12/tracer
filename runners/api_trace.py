@@ -262,6 +262,8 @@ def request_path(template, request):
 
 
 def response_preview(trace, raw, content_type, encoding):
+    if len(raw) > 16384 and "json" in content_type.lower():
+        return "<response too large to preview>"
     try:
         as_text = raw[:16384].decode(encoding or "utf-8", errors="replace")
     except LookupError:
@@ -301,12 +303,14 @@ def remember_json_secrets(trace, value):
 def client_response(trace, kind, app, method, url, headers, body):
     def measure(send, read, encoding):
         started = time.perf_counter()
-        trace.capturing = True
+        trace.trace_current_thread()
         try:
             response = send()
             raw = read(response)
         finally:
             trace.capturing = False
+            sys.settrace(None)
+            sys.setprofile(None)
         return (response.status_code, raw, response.headers.get("content-type", ""), encoding(response),
                 (time.perf_counter() - started) * 1000, trace.query_count, trace.query_duration)
 
@@ -361,7 +365,8 @@ def run_request(trace, file, root, options):
     request, target = options["request"], options["target"]
     for fields in (request.get("headers", {}), request.get("pathParams", {}), request.get("body")):
         remember_json_secrets(trace, fields)
-    trace.request_sample = trace.safe_value(request["body"]) if "body" in request else None
+    if "body" in request:
+        trace.request_sample = trace.safe_value(request["body"])
     trace.steps = []
     for key, value in parse_qsl(request.get("query", "").lstrip("?"), keep_blank_values=True):
         if SECRET_NAME.search(key):
@@ -407,6 +412,7 @@ def run_test(trace, file, target):
     previous = os.environ.pop("PYTEST_ADDOPTS", None)
     try:
         with tempfile.TemporaryDirectory(prefix="inlinetrace-pytest-") as directory:
+            trace.trace_current_thread()
             code = pytest.main([node, "-q", "-o", "addopts=", "-o", "log_file=", "-p", "no:cacheprovider",
                                 "-p", "no:cov", "--basetemp", str(Path(directory) / "files")], plugins=[Results()])
     finally:
@@ -429,8 +435,6 @@ def main():
     args = sys.argv[1:]
 
     def operation(trace, file):
-        # The bundled parser is infrastructure, even when tracing the extension's own workspace.
-        trace.runner_files.add(os.path.normcase(str(Path(__file__).with_name("python_targets.py").resolve())))
         file = Path(file).resolve()
         package_module(file, root)
         try:
@@ -440,7 +444,7 @@ def main():
         except ModuleNotFoundError as error:
             raise TraceError("Python module {} is missing. Install the project's test dependencies in the selected interpreter.".format(error.name)) from error
 
-    return run_traced(*args, operation, runner_file=__file__)
+    return run_traced(*args, operation, runner_file=__file__, defer_capture=True)
 
 
 if __name__ == "__main__":

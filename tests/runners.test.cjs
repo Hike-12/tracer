@@ -19,6 +19,15 @@ function snapshot(dir) {
 const originalFixtures = snapshot(fixtures);
 after(() => assert.deepEqual(snapshot(fixtures), originalFixtures, "runners must leave fixture files and directories untouched"));
 
+test("TypeScript hides cookie values and distinguishes special numbers and undefined from null", () => {
+  const trace = run("js", "values.ts");
+  assert.equal(trace.outcome, "completed");
+  assert.deepEqual(JSON.parse(trace.entry.lines[1].values.payload.preview),
+    { cookie: "***", amounts: ["NaN", "Infinity", "<undefined>"] });
+  assert.equal(trace.entry.lines[2].values.echoed.preview, '"***"');
+  assert.doesNotMatch(JSON.stringify(trace.snapshots), /fixture-cookie-value/);
+});
+
 function run(language, name, timeout = 5000) {
   const root = path.join(fixtures, language);
   const file = path.join(root, name);

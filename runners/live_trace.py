@@ -12,7 +12,7 @@ from importlib.machinery import PathFinder
 from urllib.parse import parse_qsl
 
 from api_trace import remember_json_secrets, response_preview
-from py_trace import SECRET_NAME, Trace, wrap_sqlite
+from py_trace import SECRET_NAME, Trace, source_filter, wrap_sqlite
 
 
 MAX_STEPS = 1600
@@ -52,7 +52,7 @@ class SqlContext:
 
 class RequestTrace(Trace):
     def __init__(self, options, generation, method, path, headers, query):
-        super().__init__(options["roots"], options["includeLibraries"], "", None, __file__)
+        super().__init__(options["roots"], options["includeLibraries"], "", None, __file__, options.get("file_for"))
         self.options = options
         self.generation = generation
         self.id = uuid.uuid4().hex
@@ -123,7 +123,8 @@ class RequestTrace(Trace):
             snapshot = self.snapshot("error" if crashed or self.status >= 500 else "completed", now)
             if self.incomplete:
                 snapshot["error"] = "Some trace events could not be captured."
-            record = {"id": self.id, "receivedAt": self.received_at, "snapshot": self.scrub_snapshot(snapshot)}
+            record = {"id": self.id, "receivedAt": self.received_at,
+                      "snapshot": self.scrub_snapshot(snapshot) if self.secrets else snapshot}
             payload = json.dumps(record, ensure_ascii=True, separators=(",", ":"))
             if len(payload) > MAX_RECORD:
                 record["snapshot"]["steps"] = record["snapshot"]["steps"][:200]
@@ -142,23 +143,6 @@ class RequestTrace(Trace):
             if os.path.exists(temporary):
                 os.unlink(temporary)
 
-    def scrub_snapshot(self, value, key=""):
-        if key == "requestSample":
-            return self.scrub_sample(value)
-        if isinstance(value, dict):
-            return {name: self.scrub_snapshot(item, name) for name, item in value.items()}
-        if isinstance(value, list):
-            return [self.scrub_snapshot(item, key) for item in value]
-        if isinstance(value, str) and key in {"summary", "preview", "bodyPreview", "message", "exception", "path", "statement"}:
-            return self.scrub_known(value)
-        return value
-
-    def scrub_sample(self, value):
-        if type(value) is dict:
-            return {self.scrub_known(name): self.scrub_sample(item) for name, item in value.items()}
-        if type(value) is list:
-            return [self.scrub_sample(item) for item in value]
-        return self.scrub_known(value) if type(value) is str else value
 
 
 def read_generation(options):
@@ -306,7 +290,12 @@ def wrap_wsgi(app, options):
                 response = app(instance, environ, traced_start)
                 for chunk in response:
                     trace.response_chunk(chunk)
-                    yield chunk
+                    # The server owns the thread again until it asks for the next chunk.
+                    active_request.reset(token)
+                    try:
+                        yield chunk
+                    finally:
+                        token = active_request.set(trace)
                 crashed = False
             finally:
                 try:
@@ -392,4 +381,5 @@ class ServerImports:
 
 def install(options):
     # Leave framework imports to the application, including when its entry point is a script.
-    sys.meta_path.insert(0, ServerImports(options))
+    file_for = source_filter(options["roots"], options["includeLibraries"], __file__)
+    sys.meta_path.insert(0, ServerImports({**options, "file_for": file_for}))

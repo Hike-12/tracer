@@ -158,6 +158,28 @@ if "sqlalchemy" in sys.argv:
 print(json.dumps(result))
 `;
 
+test("A target after a branch or loop includes later assignments and skips empty loops", (t) => {
+  const file = [
+    "@app.post('/cart')", "def cart():", "    data = {'total': 1}", "    if data['total']:",
+    "        data['checked'] = True", "    for item in []:", "        data['wrong'] = True",
+    "    while False:", "        data['wrong'] = True", "    total = 9", "    data['total'] = total", "    return data",
+  ].join("\n");
+  const story = shape(t, { "app.py": file }, "app.py", "return data");
+  assert.deepEqual(story.target.sample, { total: 9, checked: true });
+  assert(story.steps.some(step => step.line === 10 && step.changes.some(c => c.path === "total" && c.value === 9)));
+  const skipped = shape(t, { "app.py": file }, "app.py", "data['wrong']");
+  assert(skipped.notes.some(note => note.includes("not reached")));
+});
+
+test("Python string previews preserve their value when read as JSON", () => {
+  const code = `import sys, json
+sys.path.insert(0, "runners")
+from py_trace import Trace
+trace = Trace([], False, "", None, "fixture")
+print(json.dumps([json.loads(trace.value("item", s)["preview"]) for s in ("False", "null", "1", "it's ready")]))`;
+  assert.deepEqual(run(["-B", "-c", code]), ["False", "null", "1", "it's ready"]);
+});
+
 test("File and live Python traces read dataclass slots and custom fields without invoking user code", () => {
   const result = run(["-B", "-c", serialize]);
   assert.deepEqual(result.object, { data: { count: 2 } });

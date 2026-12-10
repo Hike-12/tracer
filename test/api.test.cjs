@@ -84,6 +84,9 @@ test("FastAPI TestClient traces a mounted router, service, and SQLite repo", () 
     .map((step) => step.func).filter((name) => ["lookup", "get_item", "fetch"].includes(name)),
     ["lookup", "get_item", "fetch"]);
   assert.equal(snapshot.sql.length, 1);
+  const repositoryReturn = snapshot.steps.find(step => step.kind === "return" && step.func === "fetch");
+  const callerAssignment = snapshot.steps.find(step => step.kind === "line" && step.func === "lookup" && step.values?.item);
+  assert(repositoryReturn.order < callerAssignment.order);
   assert.equal(snapshot.sql[0].hopId, trace("repo.py").calls.find((call) => call.funcName === "fetch").id);
   assert.equal(trace("main.py"), undefined);
   assert(store.result.durationMs > 0);
