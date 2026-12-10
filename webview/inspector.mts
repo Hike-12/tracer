@@ -1,4 +1,4 @@
-import mermaid from "mermaid";
+import type mermaidApi from "mermaid";
 import type { DataStory, StoryChange } from "../src/dataStory.js";
 import type { InspectorModel } from "../src/inspectionModel.js";
 import type { LiveRequestView } from "../src/liveRequests.js";
@@ -7,6 +7,24 @@ import "./inspector.css";
 
 declare function acquireVsCodeApi(): { postMessage(message: Record<string, unknown>): void };
 const vscode = acquireVsCodeApi();
+declare const InlineTraceDiagram: { default: typeof mermaidApi };
+const entryScript = document.currentScript as HTMLScriptElement;
+let diagramLibrary: Promise<typeof mermaidApi> | undefined;
+
+function loadDiagram(): Promise<typeof mermaidApi> {
+  return diagramLibrary ??= new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.nonce = entryScript.nonce;
+    script.src = entryScript.dataset.diagram!;
+    script.onload = () => resolve(InlineTraceDiagram.default);
+    script.onerror = () => {
+      diagramLibrary = undefined;
+      script.remove();
+      reject(new Error("Could not load the diagram."));
+    };
+    document.head.append(script);
+  });
+}
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const button = (id: string) => element<HTMLButtonElement>(id);
 const viewport = element("viewport");
@@ -19,8 +37,9 @@ type Tab = typeof tabs[number];
 
 let model: InspectorModel | undefined;
 let lineStory: DataStory | undefined;
+let historyCount = 0;
 let view: "story" | "flow" = "story";
-let renderedStory = "";
+let renderedStory: DataStory | null | undefined = null;
 let scope = false;
 let revision = 0;
 let diagramRevision = 0;
@@ -74,7 +93,7 @@ function pathName(file: string): string {
 function values(item: HTMLElement, captured: Record<string, ValueTrace> | undefined): void {
   const entries = Object.entries(captured ?? {});
   item.append(entries.length ? node("pre", entries.map(([name, value]) => `${name} = ${value.preview}`).join("\n"))
-    : node("p", "No local values captured.", "caption"));
+    : node("p", "No values recorded.", "caption"));
 }
 
 function formatChange(change: StoryChange): string {
@@ -86,9 +105,8 @@ function formatChange(change: StoryChange): string {
 
 function drawStory(): void {
   const story = lineStory ?? model?.story;
-  const key = JSON.stringify(story) ?? "";
-  if (key === renderedStory) return;
-  renderedStory = key;
+  if (story === renderedStory) return;
+  renderedStory = story;
   const content = element("story");
   content.replaceChildren();
   if (!story) {
@@ -103,14 +121,14 @@ function drawStory(): void {
   }
   const entry = part("Entry");
   if (story.entry) {
-    entry.append(sourceButton(`${story.entry.label} · ${pathName(story.entry.file)}:${story.entry.line}`,
-      () => jump("story-entry", 0)));
+    entry.append(story.entry.line > 0 ? sourceButton(`${story.entry.label} · ${pathName(story.entry.file)}:${story.entry.line}`,
+      () => jump("story-entry", 0)) : node("p", story.entry.label));
   }
-  if (story.entry?.sample !== undefined && story.entry.sample !== null) {
-    entry.append(node("h3", lineStory ? "Sample input JSON" : "Observed input", "caption"),
+  if (story.entry?.sample !== undefined && (!lineStory || story.entry.sample !== null)) {
+    entry.append(node("h3", lineStory ? "Sample input JSON" : "Recorded input", "caption"),
       node("pre", JSON.stringify(story.entry.sample, null, 2), "story-json"));
   } else {
-    entry.append(node("p", lineStory ? "No JSON input could be inferred." : "No JSON input was recorded.", "caption"));
+    entry.append(node("p", lineStory ? "The code doesn't show a JSON input." : "No input recorded.", "caption"));
   }
   const sequence = part("Step-by-step changes");
   if (story.steps.length) {
@@ -127,17 +145,20 @@ function drawStory(): void {
     }
     sequence.append(list);
   } else {
-    sequence.append(node("p", "No line changes are available for this view.", "caption"));
+    sequence.append(node("p", "No changes to show.", "caption"));
   }
-  const target = part(lineStory ? "Target line" : "Final state");
-  target.append(sourceButton(`${pathName(story.target.file)}:${story.target.line}${story.target.variable ? " · " + story.target.variable : ""}`,
-    () => jump("story-target", 0)));
+  const target = part(lineStory ? "Target line" : story.target.variable ?? "Result");
+  if (story.target.line > 0 && (lineStory || story.target.observed !== undefined)) {
+    target.append(sourceButton(`${pathName(story.target.file)}:${story.target.line}${lineStory && story.target.variable ? " · " + story.target.variable : ""}`,
+      () => jump("story-target", 0)));
+  }
   if (lineStory) {
-    target.append(node("h3", "Sample JSON", "caption"),
-      node("pre", JSON.stringify(story.target.sample ?? null, null, 2), "story-json"));
+    if (story.target.sample === undefined) target.append(node("p", "No sample for this line.", "caption"));
+    else target.append(node("h3", "Sample JSON", "caption"),
+      node("pre", JSON.stringify(story.target.sample, null, 2), "story-json"));
   }
   if (story.target.observed !== undefined) {
-    target.append(node("h3", "Observed runtime value", "caption"),
+    target.append(node("h3", "Recorded value", "caption"),
       node("pre", JSON.stringify(story.target.observed, null, 2), "story-json"));
   } else if (!lineStory) {
     target.append(node("p", "No final value was recorded.", "caption"));
@@ -159,21 +180,24 @@ function selectView(selectedView: typeof view, focus = false): void {
   button("copy").hidden = view !== "flow";
   updateHeader();
   document.querySelector<HTMLElement>(".layout")!.dataset.view = view;
-  if (view === "flow") updateDiagram();
-  else drawStory();
+  if (view === "flow") {
+    updateDiagram();
+    drawDetails();
+  } else drawStory();
 }
 
 function updateHeader(): void {
   const showingSample = view === "story" && !!lineStory;
   element("target").textContent = showingSample ? `${pathName(lineStory!.target.file)}:${lineStory!.target.line}` :
     model?.target ?? "No trace yet";
-  document.querySelector<HTMLElement>(".metrics")!.hidden = showingSample;
-  button("export").hidden = showingSample;
+  document.querySelector<HTMLElement>(".metrics")!.hidden = showingSample || !model;
+  button("export").hidden = showingSample || !model;
+  document.querySelector<HTMLElement>(".history")!.hidden = showingSample && !historyCount;
 }
 
 function showException(failure?: TraceFailure, selectedHop = false): void {
   if (!failure) {
-    details.append(node("p", model?.error ?? "No exception traceback captured.", "empty"));
+    details.append(node("p", model?.error ?? "No error recorded.", "empty"));
     return;
   }
   const part = section(failure.type);
@@ -190,14 +214,14 @@ function showException(failure?: TraceFailure, selectedHop = false): void {
       }
     }
   }
-  values(section("Locals at the exception"), failure.locals);
+  values(section("Values at the error"), failure.locals);
 }
 
 function drawDetails(): void {
   details.replaceChildren();
   const hop = model?.hops.find((item) => (item.id ?? item.index) === selected);
   button("all-hops").hidden = selected === undefined || (active !== "hop" && active !== "sql");
-  button("all-hops").textContent = active === "sql" ? "All SQL" : "All hops";
+  button("all-hops").textContent = active === "sql" ? "All queries" : "All calls";
   if (active === "response" && model?.response) {
     const response = section(model.status);
     if (model.response.contentType) {
@@ -214,7 +238,7 @@ function drawDetails(): void {
   } else if (active === "timeline") {
     const steps = model?.steps ?? [];
     if (!steps.length) details.append(node("p", "No workspace code ran for this request.", "empty"));
-    if (model?.stepsTruncated) details.append(node("p", "This request exceeded the timeline capture limit.", "empty"));
+    if (model?.stepsTruncated) details.append(node("p", "Only the first part of this request was recorded.", "empty"));
     const rows = document.createDocumentFragment();
     for (const [index, step] of steps.entries()) {
       const entry = node("details", undefined, "timeline-step");
@@ -222,13 +246,14 @@ function drawDetails(): void {
       const title = step.kind === "line" ? "Line" : step.kind === "call" ? `Enter ${step.func}` : `Return from ${step.func}`;
       summary.append(node("span", title), node("span", `${pathName(step.file)}:${step.line}`, "caption"));
       const content = node("div", undefined, "timeline-content");
-      content.append(sourceButton("Open source", () => jump("step", index)));
-      if (step.exception) content.append(node("p", step.exception, "trace-error"));
-      if (Object.keys(step.values ?? {}).length) {
-        values(content, step.values);
-      } else {
-        content.append(node("p", step.kind === "line" ? "No local changes." : "No values captured.", "caption"));
-      }
+      entry.addEventListener("toggle", () => {
+        if (!entry.open || content.childElementCount) return;
+        content.append(sourceButton("Open line", () => jump("step", index)));
+        if (step.exception) content.append(node("p", step.exception, "trace-error"));
+        if (Object.keys(step.values ?? {}).length) values(content, step.values);
+        else if (!step.removed?.length) content.append(node("p", step.kind === "line" ? "No values changed." : "No values recorded.", "caption"));
+        if (step.removed?.length) content.append(node("p", "Removed: " + step.removed.join(", ")));
+      });
       entry.append(summary, content);
       rows.append(entry);
     }
@@ -239,7 +264,7 @@ function drawDetails(): void {
     const queries = (model?.sql ?? []).map((query, index) => ({ query, index }))
       .filter(({ query }) => !hop || query.hopId === hop.id);
     if (!queries.length) {
-      details.append(node("p", hop ? "No SQL recorded in this call." : "No SQL statement records captured.", "empty"));
+      details.append(node("p", hop ? "This call made no recorded queries." : "No queries recorded.", "empty"));
     }
     for (const { query, index } of queries) {
       const item = section(`${query.driver} · ${query.elapsedMs.toFixed(2)} ms`);
@@ -253,11 +278,11 @@ function drawDetails(): void {
     const item = section(hop.funcName);
     item.append(node("p", `${hop.durationMs.toFixed(2)} ms`, "caption"));
     item.append(
-      sourceButton(`Caller · ${pathName(hop.callerFile)}:${hop.callerLine}`, () => jump("hop", hop.index, "caller")),
-      sourceButton(`Callee · ${pathName(hop.calleeFile)}:${hop.calleeLine}`, () => jump("hop", hop.index)),
+      sourceButton(`Called from · ${pathName(hop.callerFile)}:${hop.callerLine}`, () => jump("hop", hop.index, "caller")),
+      sourceButton(`Function · ${pathName(hop.calleeFile)}:${hop.calleeLine}`, () => jump("hop", hop.index)),
     );
     values(section("Arguments"), hop.argsSummary);
-    values(section("Locals at exit"), hop.locals);
+    values(section("Values at exit"), hop.locals);
     if (hop.returnSummary) section("Return value").append(node("pre", hop.returnSummary.preview));
     const queryCount = model?.sql.filter((query) => query.hopId === hop.id).length ?? 0;
     if (queryCount) section("SQL").append(sourceButton(`${queryCount} ${queryCount === 1 ? "query" : "queries"} in this call`, () => selectTab("sql")));
@@ -273,7 +298,7 @@ function drawDetails(): void {
       details.append(row);
     }
   } else {
-    details.append(node("p", "No cross-file hops captured.", "empty"));
+    details.append(node("p", "No calls between files.", "empty"));
   }
 }
 
@@ -286,7 +311,7 @@ function selectTab(tab: Tab, focus = false): void {
   }
   details.setAttribute("aria-labelledby", `${tab}-tab`);
   if (focus) button(`${tab}-tab`).focus();
-  drawDetails();
+  if (view === "flow") drawDetails();
 }
 
 function selectHop(id: number): void {
@@ -339,6 +364,8 @@ async function render(source: string, displayed: InspectorModel): Promise<void> 
   const version = ++renderVersion;
   pendingSource = source;
   try {
+    const mermaid = await loadDiagram();
+    if (version !== renderVersion) return;
     const styles = getComputedStyle(document.body);
     const theme = (name: string) => styles.getPropertyValue(`--vscode-${name}`).trim();
     mermaid.initialize({
@@ -372,7 +399,7 @@ async function render(source: string, displayed: InspectorModel): Promise<void> 
     if (version === renderVersion) {
       diagram.hidden = true;
       empty.hidden = false;
-      empty.textContent = "The sequence could not be rendered. Copy Mermaid to inspect its source.";
+      empty.textContent = "The diagram couldn't load. Use Copy Mermaid to see the calls.";
     }
   } finally {
     if (version === renderVersion) pendingSource = "";
@@ -416,8 +443,8 @@ function updateDiagram(): void {
 
 function snapshot(incoming?: InspectorModel, preferredTab?: Tab | "story", incomingStory?: DataStory): void {
   const newRun = model?.runId !== incoming?.runId;
-  const stableTimeline = !newRun && active === "timeline" && model?.steps?.length === incoming?.steps?.length;
   if (newRun) {
+    ++renderVersion;
     selected = undefined;
     renderedSource = "";
     pendingSource = "";
@@ -445,10 +472,10 @@ function snapshot(incoming?: InspectorModel, preferredTab?: Tab | "story", incom
     selectTab("response", true);
   } else if (preferredTab === "story" || newRun) {
     selectView("story");
-    selectTab(model?.steps ? "timeline" : "hop");
+    selectTab("hop");
   } else if ((active === "response" && !model?.response) || (active === "timeline" && !model?.steps)) {
     selectTab("hop");
-  } else if (!stableTimeline) {
+  } else if (view === "flow") {
     drawDetails();
   }
   if (view === "story") drawStory();
@@ -460,9 +487,11 @@ let visibleHistory = "";
 function requestHistory(live?: LiveRequestView): void {
   if (!live) return;
   const { history, state } = live;
+  historyCount = history.length;
+  document.querySelector<HTMLElement>(".history")!.hidden = view === "story" && !!lineStory && !historyCount;
   const labels = {
-    stopped: ["Server stopped", "Start capture"],
-    starting: ["Starting local server", "Starting"],
+    stopped: ["Capture off", "Start capture"],
+    starting: ["Starting capture", "Starting"],
     on: ["Recording local requests", "Pause capture"],
     off: ["Capture paused", "Resume capture"],
   };
@@ -568,12 +597,15 @@ window.addEventListener("message", (event) => {
     scope = event.data.includePackages;
     snapshot(event.data.model, event.data.preferredTab, event.data.lineStory);
     requestHistory(event.data.live);
+  } else if (event.data?.type === "history") {
+    requestHistory(event.data.live);
   } else if (event.data?.type === "notice") {
     notice(event.data.message);
   }
 });
 new MutationObserver(() => {
-  if (model?.hops.length) void render(model.mermaid, model);
+  renderedSource = "";
+  if (view === "flow" && model?.hops.length) void render(model.mermaid, model);
 }).observe(document.body, { attributes: true, attributeFilter: ["class"] });
 drawDetails();
 send("ready");

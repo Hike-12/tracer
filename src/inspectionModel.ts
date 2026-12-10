@@ -81,6 +81,16 @@ function crossFileCalls(trace: TraceSnapshot): CallHop[] {
 
 export function createInspection(run: TraceRun, trace: TraceSnapshot, includePackages: boolean): InspectorModel {
   const participants = new Map<string, Participant>();
+  const membership = new Map<string, boolean>();
+  function visible(file: string): boolean {
+    if (includePackages) return true;
+    let isLocal = membership.get(file);
+    if (isLocal === undefined) {
+      isLocal = workspaceFile(file, run.roots);
+      membership.set(file, isLocal);
+    }
+    return isLocal;
+  }
   function actor(file: string, line: number, func: string): string {
     const key = JSON.stringify([normalizedFilePath(file), line, func]);
     if (!participants.has(key)) {
@@ -91,7 +101,7 @@ export function createInspection(run: TraceRun, trace: TraceSnapshot, includePac
   }
 
   const hops = crossFileCalls(trace)
-    .filter((hop) => includePackages || [hop.callerFile, hop.calleeFile].every((file) => workspaceFile(file, run.roots)))
+    .filter((hop) => visible(hop.callerFile) && visible(hop.calleeFile))
     .map((hop, index): InspectorHop => {
       const argsSummary = redactedValues(hop.argsSummary);
       const args = Object.entries(argsSummary).map(([name, value]) => `${name}=${value.summary}`).join(", ");
@@ -113,11 +123,11 @@ export function createInspection(run: TraceRun, trace: TraceSnapshot, includePac
   const target = request ? `${request.method} ${request.path}` : run.label;
   const status = request ? request.status ? `${request.status} ${trace.failure?.type ?? STATUS_CODES[request.status] ?? "HTTP response"}` : "No response"
     : trace.failure?.type ?? ({ running: "Running", completed: "Completed", error: "Failed", timeout: "Timed out" }[trace.outcome]);
-  const sql = (trace.sql ?? []).filter((query) => includePackages || workspaceFile(query.file, run.roots));
-  const steps = trace.steps?.filter((step) => includePackages || workspaceFile(step.file, run.roots))
+  const sql = (trace.sql ?? []).filter((query) => visible(query.file));
+  const steps = trace.steps?.filter((step) => visible(step.file))
     .map((step) => ({ ...step, values: step.values && redactedValues(step.values) }));
   const storyTrace = includePackages || steps ? trace : { ...trace, files: Object.fromEntries(
-    Object.entries(trace.files).filter(([file]) => workspaceFile(file, run.roots))) };
+    Object.entries(trace.files).filter(([file]) => visible(file))) };
   return {
     runId: run.id, target, status, outcome: request && request.status >= 400 ? "error" : trace.outcome,
     durationMs: trace.result?.durationMs ?? trace.durationMs,

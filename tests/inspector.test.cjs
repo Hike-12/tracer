@@ -194,6 +194,42 @@ test("Same-named functions in one file keep distinct participant jump targets", 
   assert.notEqual(targets[0].id, targets[1].id);
 });
 
+test("Data Story shows nested work before the caller assignment and preserves exact JSON input and output", () => {
+  const { createInspection } = loadInspector();
+  const captured = (preview) => ({ preview, summary: preview });
+  const line = (file, number, callId, order, values) => ({ kind: "line", file, line: number, callId, order, values });
+  const trace = { ...fixture, requestSample: null, steps: [
+    { kind: "call", file: app, line: 4, callId: 1, func: "submit", order: 1, values: { id: captured("9") } },
+    line(app, 8, 1, 3, { total: captured("9") }), line(repo, 3, 2, 2, { amount: captured("4") }),
+  ], result: { kind: "request", file: app, line: 4, path: "/", method: "GET", status: 200,
+    durationMs: 1, queryCount: 0, contentType: "text/plain", bodyPreview: "123" } };
+  const story = createInspection(run, trace, false).story;
+  assert.equal(story.entry.sample, null);
+  assert.deepEqual(story.steps.map(step => step.line), [4, 3, 8]);
+  assert.equal(story.target.observed, "123");
+  trace.result.contentType = "application/json";
+  trace.result.bodyPreview = '{"id":9007199254740993}';
+  assert.deepEqual(createInspection(run, trace, false).story.target.observed, { id: "9007199254740993" });
+  delete trace.result;
+  delete trace.failure;
+  delete trace.steps;
+  assert.equal(createInspection(run, trace, false).story.target.observed, undefined);
+});
+
+test("Editing either end of a call removes its stale jump across later snapshots", () => {
+  const { TraceStore, normalizedFilePath } = loadInspector();
+  const store = new TraceStore();
+  store.begin(run);
+  store.replace(fixture, new Set());
+  const before = store.inspection();
+  assert.equal(store.inspection(), before);
+  assert(store.delete(app));
+  assert.notEqual(store.inspection(), before);
+  assert(!store.get(repo).calls.some(hop => hop.callerFile === app));
+  store.replace(fixture, new Set([normalizedFilePath(app)]));
+  assert(!store.get(repo).calls.some(hop => hop.callerFile === app));
+});
+
 test("Markdown includes scoped flow, SQL, line details, and source-mapped crash frames", () => {
   const { formatTraceLog } = loadInspector();
   const markdown = formatTraceLog(run, fixture, false);

@@ -7,14 +7,18 @@ import { resolvePython } from "./pythonEnvironment";
 import { sourceChanged, TraceStore } from "./traceStore";
 
 export function registerShapeCommand(context: vscode.ExtensionContext, inspector: InspectorPanel, store: TraceStore): vscode.Disposable {
-  let request = 0;
-  return vscode.commands.registerCommand("inlinetrace.showDataShape", async (uri?: vscode.Uri, line?: number) => {
+  let active: AbortController | undefined;
+  const command = vscode.commands.registerCommand("inlinetrace.showDataShape", async (uri?: vscode.Uri, line?: number) => {
     const editor = vscode.window.activeTextEditor;
     const fromEditor = typeof line !== "number";
     if (!uri && !editor) return;
+    active?.abort();
+    const current = new AbortController();
+    active = current;
     const document = uri ? await vscode.workspace.openTextDocument(uri) : editor!.document;
+    if (current.signal.aborted) return;
     if (document.languageId !== "python" || document.uri.scheme !== "file") {
-      void vscode.window.showInformationMessage("Open a Python file to infer a data shape.");
+      void vscode.window.showInformationMessage("Open a Python file to see a sample at this line.");
       return;
     }
     const selection = editor?.document === document ? editor.selection : undefined;
@@ -28,14 +32,14 @@ export function registerShapeCommand(context: vscode.ExtensionContext, inspector
     const overlays = Object.fromEntries(vscode.workspace.textDocuments.filter((candidate) =>
       candidate.isDirty && candidate.languageId === "python" && candidate.uri.scheme === "file")
       .map((candidate) => [candidate.uri.fsPath, candidate.getText()]));
-    const current = ++request;
     try {
-      await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "InlineTrace is inferring a data shape" }, async () => {
+      await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "Reading Python code…" }, async () => {
         const python = await resolvePython(document.uri, root);
+        if (current.signal.aborted) return;
         const story = await new Promise<DataStory>((resolve, reject) => {
           const child = execFile(python.executable, [...(python.args ?? []), "-I", "-S", "-B", "-X", "utf8",
             context.asAbsolutePath("runners/shape_trace.py")], {
-            cwd: root, encoding: "utf8", timeout: 20000, maxBuffer: 4 * 1024 * 1024, windowsHide: true,
+            cwd: root, encoding: "utf8", timeout: 20000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, signal: current.signal,
           }, (error, stdout) => {
             if (error) {
               reject(error);
@@ -46,9 +50,9 @@ export function registerShapeCommand(context: vscode.ExtensionContext, inspector
           child.stdin?.on("error", () => undefined);
           child.stdin?.end(JSON.stringify({ file: document.uri.fsPath, line: targetLine, roots, overlays, variable }));
         });
-        if (request !== current) return;
+        if (current.signal.aborted) return;
         if (document.version !== version) {
-          void vscode.window.showInformationMessage("The Python buffer changed during analysis. Run Show Data Shape Here again.");
+          void vscode.window.showInformationMessage("This file changed. Choose Show Data Shape Here again.");
           return;
         }
         const data = store.inspection();
@@ -57,10 +61,13 @@ export function registerShapeCommand(context: vscode.ExtensionContext, inspector
             store.run?.id === data.run.id) {
           story.target.observed = observedShape(data.trace, story.target);
         }
-        if (request === current) inspector.showDataStory(story);
+        if (!current.signal.aborted) inspector.showDataStory(story);
       });
     } catch {
-      if (request === current) void vscode.window.showWarningMessage("InlineTrace could not analyze this file. Check the selected Python interpreter and try again.");
+      if (!current.signal.aborted) void vscode.window.showWarningMessage("Couldn't read this file. Check the selected Python interpreter and try again.");
+    } finally {
+      if (active === current) active = undefined;
     }
   });
+  return vscode.Disposable.from(command, new vscode.Disposable(() => active?.abort()));
 }

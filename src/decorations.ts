@@ -4,6 +4,7 @@ import { FileTrace, normalizedFilePath, summarizeResult, TraceStore } from "./tr
 
 export function createDecorations(store: TraceStore, selector: vscode.DocumentSelector) {
   const closedFiles = new Set<string>();
+  const painted = new WeakMap<vscode.TextEditor, { trace: FileTrace; limit: number; version: number }>();
   const ghost = vscode.window.createTextEditorDecorationType({
     after: { color: new vscode.ThemeColor("editorGhostText.foreground"), margin: "0 0 0 1ch" },
   });
@@ -24,6 +25,9 @@ export function createDecorations(store: TraceStore, selector: vscode.DocumentSe
       const trace = uri.scheme === "file" && !closedFiles.has(normalizedFilePath(uri.fsPath)) && store.get(uri.fsPath);
       if (trace) {
         const limit = ghostLimit(vscode.workspace.getConfiguration("inlinetrace", uri).get("maxValueLength", 60), groups);
+        const previous = painted.get(editor);
+        if (previous?.trace === trace && previous.limit === limit && previous.version === editor.document.version) continue;
+        painted.set(editor, { trace, limit, version: editor.document.version });
         for (const [lineNumber, line] of Object.entries(trace.lines)) {
           const index = Number(lineNumber) - 1;
           if (index < 0 || index >= editor.document.lineCount) {
@@ -41,7 +45,7 @@ export function createDecorations(store: TraceStore, selector: vscode.DocumentSe
             errors.push({ range, renderOptions: { after: { contentText: ` ${badge} ` } } });
           }
         }
-      }
+      } else if (!painted.delete(editor)) continue;
       editor.setDecorations(ghost, values);
       editor.setDecorations(error, errors);
     }
@@ -100,7 +104,7 @@ export function createDecorations(store: TraceStore, selector: vscode.DocumentSe
   const provider = vscode.languages.registerHoverProvider(selector, {
     provideHover(document, position) {
       const file = document.uri.fsPath;
-      if (closedFiles.has(normalizedFilePath(file))) {
+      if (closedFiles.has(normalizedFilePath(file)) || store.isSourceHidden(file)) {
         return undefined;
       }
       const trace = store.get(file);

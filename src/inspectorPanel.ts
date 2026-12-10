@@ -7,7 +7,7 @@ import { createInspection } from "./inspectionModel";
 import type { LiveRequests } from "./liveRequests";
 import { normalizedFilePath, sourceChanged, SourceLocation, TraceStore } from "./traceStore";
 
-export function inspectorHtml(script: string, styles: string, source: string, nonce: string): string {
+export function inspectorHtml(script: string, styles: string, source: string, nonce: string, diagram: string): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -20,7 +20,7 @@ export function inspectorHtml(script: string, styles: string, source: string, no
 <body>
   <header class="header">
     <div class="live-bar">
-      <span id="live-state" role="status">Server stopped</span>
+      <span id="live-state" role="status">Capture off</span>
       <button id="live-toggle" class="primary" disabled>Start capture</button>
     </div>
     <div class="summary">
@@ -73,9 +73,9 @@ export function inspectorHtml(script: string, styles: string, source: string, no
       </div>
     </section>
     <aside class="drawer" aria-label="Trace details">
-      <div class="section-bar"><h2>Trace details</h2><button id="all-hops" hidden>All hops</button></div>
+      <div class="section-bar"><h2>Trace details</h2><button id="all-hops" hidden>All calls</button></div>
       <div class="segment tabs" role="tablist" aria-label="Trace details">
-        <button id="hop-tab" role="tab" aria-selected="true" aria-controls="details">Hops</button>
+        <button id="hop-tab" role="tab" aria-selected="true" aria-controls="details">Calls</button>
         <button id="timeline-tab" role="tab" aria-selected="false" aria-controls="details" tabindex="-1" hidden>Timeline</button>
         <button id="sql-tab" role="tab" aria-selected="false" aria-controls="details" tabindex="-1">SQL <span id="sql-count"></span></button>
         <button id="exception-tab" role="tab" aria-selected="false" aria-controls="details" tabindex="-1">Exception</button>
@@ -85,7 +85,7 @@ export function inspectorHtml(script: string, styles: string, source: string, no
     </aside>
     </section>
   </main>
-  <script nonce="${nonce}" src="${script}"></script>
+  <script nonce="${nonce}" src="${script}" data-diagram="${diagram}"></script>
 </body>
 </html>`;
 }
@@ -95,6 +95,8 @@ export class InspectorPanel implements vscode.Disposable {
   private ready = false;
   private includePackages = false;
   private lastPayload?: ReturnType<typeof createInspection>;
+  private lastData?: ReturnType<TraceStore["inspection"]>;
+  private lastScope?: boolean;
   private revision = 0;
   private preferredTab?: "response" | "story";
   private lineStory?: DataStory;
@@ -135,6 +137,8 @@ export class InspectorPanel implements vscode.Disposable {
       this.panel = undefined;
       this.ready = false;
       this.lastPayload = undefined;
+      this.lastData = undefined;
+      this.lastScope = undefined;
     });
     const subscription = webview.onDidReceiveMessage((raw: unknown) => {
       if (this.panel === panel && raw && typeof raw === "object") {
@@ -145,7 +149,8 @@ export class InspectorPanel implements vscode.Disposable {
     });
     panel.onDidDispose(() => subscription.dispose());
     const resource = (name: string) => webview.asWebviewUri(vscode.Uri.joinPath(media, name)).toString();
-    webview.html = inspectorHtml(resource("inspector.js"), resource("inspector.css"), webview.cspSource, randomBytes(16).toString("hex"));
+    webview.html = inspectorHtml(resource("inspector.js"), resource("inspector.css"), webview.cspSource,
+      randomBytes(16).toString("hex"), resource("diagram.js"));
   }
 
   refresh(): void {
@@ -153,7 +158,15 @@ export class InspectorPanel implements vscode.Disposable {
       return;
     }
     const data = this.store.inspection();
-    this.lastPayload = data && createInspection(data.run, data.trace, this.includePackages);
+    if (data === this.lastData && this.lastScope === this.includePackages && !this.preferredTab) {
+      void this.panel.webview.postMessage({ type: "history", live: this.live.view });
+      return;
+    }
+    if (data !== this.lastData || this.lastScope !== this.includePackages) {
+      this.lastPayload = data && createInspection(data.run, data.trace, this.includePackages);
+      this.lastData = data;
+      this.lastScope = this.includePackages;
+    }
     void this.panel.webview.postMessage({
       type: "snapshot", model: this.lastPayload, revision: ++this.revision, includePackages: this.includePackages,
       preferredTab: this.preferredTab,
@@ -167,6 +180,7 @@ export class InspectorPanel implements vscode.Disposable {
     switch (message.type) {
       case "ready":
         this.ready = true;
+        this.lastScope = undefined;
         this.refresh();
         return;
       case "scope":
@@ -222,7 +236,7 @@ export class InspectorPanel implements vscode.Disposable {
       } else if (message.source === "step") {
         location = model?.steps?.[index];
       }
-      if (location && path.isAbsolute(location.file)) {
+      if (location && location.line > 0 && path.isAbsolute(location.file)) {
         const run = fromStory && this.lineStory ? undefined : data?.run;
         const recordedAt = run?.recordedAt;
         if (recordedAt !== undefined && (this.store.isSourceHidden(location.file) || await sourceChanged(location.file, recordedAt))) {

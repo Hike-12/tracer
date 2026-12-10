@@ -64,6 +64,7 @@ h1 { font: 600 21px/1.35 var(--vscode-editor-font-family); overflow-wrap: anywhe
 .layout { display: grid; grid-template-columns: minmax(172px, 215px) minmax(0, 1fr); min-height: 0; }
 .flow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(248px, 318px); min-height: 0; min-width: 0; }
 .story { min-width: 0; min-height: 0; overflow: auto; }
+.layout:has(.history[hidden]) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .story-section { padding: 16px clamp(14px, 3vw, 28px); border-bottom: 1px solid var(--border); }
 .story-section h2 { margin-bottom: 8px; }
 .story-section h3 { margin-top: 8px; }

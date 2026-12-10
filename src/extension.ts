@@ -38,7 +38,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const edited = new Set<string>();
   const live = new LiveRequests(context, (record) => {
     if (pinnedRequest && !live.view.history.some((row) => row.id === pinnedRequest)) pinnedRequest = undefined;
-    if (record && !pinnedRequest && !run) {
+    if (record && record.run.id === live.view.history[0]?.id && !pinnedRequest && !run) {
       void showRequest(record);
     } else if (liveRun && !live.view.history.some((row) => row.id === liveRun)) {
       liveRun = undefined;
@@ -53,10 +53,18 @@ export function activate(context: vscode.ExtensionContext): void {
   const sidebar = new RequestSidebar(live);
 
   async function selectRequest(id: string): Promise<boolean> {
-    const record = await live.read(id);
-    if (!record) return false;
+    const revision = ++requestRevision;
+    const previous = pinnedRequest;
     pinnedRequest = id;
-    return showRequest(record);
+    const record = await live.read(id);
+    if (revision !== requestRevision) return false;
+    if (!record) {
+      pinnedRequest = previous;
+      return false;
+    }
+    const shown = await showRequest(record);
+    if (shown && pinnedRequest === id && live.view.history[0]?.id === id) pinnedRequest = undefined;
+    return shown;
   }
 
   async function showRequest(record: RequestRecord): Promise<boolean> {
@@ -130,7 +138,10 @@ export function activate(context: vscode.ExtensionContext): void {
   ): Promise<void> {
     if (!enabled || !vscode.workspace.isTrusted || !supports(document) || document.isDirty || document.isUntitled) {
       if (manual) {
-        void vscode.window.showInformationMessage("InlineTrace runs saved Python, JavaScript, and TypeScript files in trusted workspaces while enabled.");
+        const reason = !enabled ? "Turn on InlineTrace in the status bar to run a file." :
+          !vscode.workspace.isTrusted ? "Trust this workspace to run its code." :
+          !supports(document) ? "Open a Python, JavaScript, or TypeScript file." : "Save this file, then run it again.";
+        void vscode.window.showInformationMessage(reason);
       }
       return;
     }
@@ -154,7 +165,7 @@ export function activate(context: vscode.ExtensionContext): void {
       : target?.name ?? path.basename(file);
     store.begin({
       id: randomUUID(), file, line: target?.line ?? 1, roots: workspaceRoots, includeLibraries,
-      label: sourceLabel,
+      label: sourceLabel, recordedAt: Date.now(),
     });
     refresh();
     let runnerError: string | undefined;
@@ -233,7 +244,7 @@ export function activate(context: vscode.ExtensionContext): void {
     registerShapeCommand(context, inspector, store),
     vscode.commands.registerCommand("inlinetrace.tracePythonTarget", async (uri?: vscode.Uri, version?: number, target?: TraceTarget) => {
       if (!uri || !target) {
-        void vscode.window.showInformationMessage("Open a Python route or test and use its InlineTrace CodeLens.");
+        void vscode.window.showInformationMessage("Click Trace Request above a Python route or Trace Test above a test.");
         return;
       }
       const document = await vscode.workspace.openTextDocument(uri);

@@ -30,6 +30,17 @@ async function writeThirdPartyNotices(bundles) {
   ].join("\n\n===============================================================================\n\n") + "\n", "utf8");
 }
 
+const webview = {
+  outdir: "media",
+  bundle: true,
+  platform: "browser",
+  target: "chrome132",
+  format: "iife",
+  minify: true,
+  legalComments: "linked",
+  metafile: true,
+};
+
 Promise.all([build({
   entryPoints: { extension: "src/extension.ts", js_trace: "runners/js_trace.ts" },
   outdir: "dist",
@@ -42,14 +53,11 @@ Promise.all([build({
   metafile: true,
 }), build({
   entryPoints: { inspector: "webview/inspector.mts" },
-  outdir: "media",
-  bundle: true,
-  platform: "browser",
-  target: "chrome132",
-  format: "iife",
-  minify: true,
-  legalComments: "linked",
-  metafile: true,
+  ...webview,
+}), build({
+  ...webview,
+  entryPoints: { diagram: "mermaid" },
+  globalName: "InlineTraceDiagram",
 })]).then(writeThirdPartyNotices).catch((error) => {
   console.error(error);
   process.exitCode = 1;

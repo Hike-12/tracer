@@ -38,6 +38,7 @@ export interface SourceLocation {
 export interface TraceStep extends SourceLocation {
   kind: "call" | "line" | "return";
   callId: number;
+  order?: number;
   values?: Record<string, ValueTrace>;
   removed?: string[];
   exception?: string;
@@ -130,6 +131,7 @@ export class TraceStore {
   private readonly hiddenSources = new Set<string>();
   private latestResult?: TraceResult;
   private summary: Omit<TraceSnapshot, "files"> = { outcome: "running" };
+  private inspectionData?: { run: TraceRun; trace: TraceSnapshot };
   run?: TraceRun;
 
   get(file: string): FileTrace | undefined {
@@ -163,15 +165,16 @@ export class TraceStore {
 
   inspection(): { run: TraceRun; trace: TraceSnapshot } | undefined {
     if (this.run) {
-      return { run: this.run, trace: { ...this.summary, result: this.result, files: Object.fromEntries(this.files) } };
+      return this.inspectionData ??= { run: this.run, trace: { ...this.summary, result: this.result, files: Object.fromEntries(this.files) } };
     }
     return undefined;
   }
 
   replace(snapshot: TraceSnapshot, excluded: ReadonlySet<string>): void {
     this.files.clear();
+    this.inspectionData = undefined;
     const { files, result, sql, failure, ...summary } = snapshot;
-    this.summary = {
+    this.summary = !excluded.size ? { ...summary, sql, failure } : {
       ...summary,
       sql: sql?.filter((query) => !excluded.has(normalizedFilePath(query.file))),
       failure: failure && !excluded.has(normalizedFilePath(failure.file)) ? failure : undefined,
@@ -181,7 +184,8 @@ export class TraceStore {
     for (const [file, trace] of Object.entries(files)) {
       const key = normalizedFilePath(file);
       if (!excluded.has(key)) {
-        this.files.set(key, trace);
+        this.files.set(key, excluded.size ? { ...trace, calls: trace.calls.filter((call) =>
+          !excluded.has(normalizedFilePath(call.callerFile)) && !excluded.has(normalizedFilePath(call.calleeFile))) } : trace);
       }
     }
     if (result && !excluded.has(normalizedFilePath(result.file))) {
@@ -190,6 +194,7 @@ export class TraceStore {
   }
 
   finish(outcome: TraceSnapshot["outcome"], elapsedMs: number, error?: string): void {
+    this.inspectionData = undefined;
     const durationMs = this.summary.outcome === "running" ? elapsedMs : this.summary.durationMs ?? elapsedMs;
     this.summary = { ...this.summary, outcome, durationMs,
       error: error ?? this.summary.error };
@@ -197,6 +202,13 @@ export class TraceStore {
 
   delete(file: string): boolean {
     const key = normalizedFilePath(file);
+    if (!this.files.has(key) && (!this.latestResult || normalizedFilePath(this.latestResult.file) !== key)) return false;
+    this.inspectionData = undefined;
+    for (const [name, trace] of this.files) {
+      if (name === key) continue;
+      const calls = trace.calls.filter((call) => normalizedFilePath(call.callerFile) !== key && normalizedFilePath(call.calleeFile) !== key);
+      if (calls.length !== trace.calls.length) this.files.set(name, { ...trace, calls });
+    }
     this.summary.steps = this.summary.steps?.filter((step) => normalizedFilePath(step.file) !== key);
     this.summary.sql = this.summary.sql?.filter((query) => normalizedFilePath(query.file) !== key);
     if (this.summary.failure && normalizedFilePath(this.summary.failure.file) === key) {
@@ -211,6 +223,7 @@ export class TraceStore {
   }
 
   clear(): void {
+    this.inspectionData = undefined;
     this.files.clear();
     this.hiddenSources.clear();
     this.latestResult = undefined;
