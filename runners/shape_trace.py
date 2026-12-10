@@ -702,14 +702,11 @@ class Simulator:
                 returned = self.value(function, values, node.value)
             elif isinstance(node, ast.If):
                 condition = self.value(function, values, node.test)
-                if self.leads_to_target(function, node.body):
-                    body = node.body
-                elif self.leads_to_target(function, node.orelse):
-                    body = node.orelse
-                else:
-                    body = node.body if condition is UNKNOWN or condition else node.orelse
                 if condition is UNKNOWN:
-                    self.project.notes.add("A conditional branch was sampled.")
+                    body = node.orelse if self.leads_to_target(function, node.orelse) else node.body
+                    self.project.notes.add("The condition is unknown. The sample shows one branch.")
+                else:
+                    body = node.body if condition else node.orelse
                 self.block(function, body, values)
             elif isinstance(node, (ast.With, ast.AsyncWith)):
                 self.block(function, node.body, values)

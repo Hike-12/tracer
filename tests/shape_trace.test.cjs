@@ -169,6 +169,9 @@ test("A target after a branch or loop includes later assignments and skips empty
   assert(story.steps.some(step => step.line === 10 && step.changes.some(c => c.path === "total" && c.value === 9)));
   const skipped = shape(t, { "app.py": file }, "app.py", "data['wrong']");
   assert(skipped.notes.some(note => note.includes("not reached")));
+  assert.equal(Object.hasOwn(skipped.target, "sample"), false);
+  const never = shape(t, { "app.py": "def check():\n    if False:\n        return 99\n    return 1" }, "app.py", "return 99");
+  assert(never.notes.some(note => note.includes("not reached")));
 });
 
 test("Python string previews preserve their value when read as JSON", () => {

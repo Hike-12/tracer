@@ -157,6 +157,10 @@ test("Flask live capture records a real blueprint PATCH across files", async (t)
   order(trace, ["update", "get_value", "lookup"]);
   assert.deepEqual(JSON.parse(trace.result.bodyPreview), await response.json());
   assert(trace.steps.some((step) => step.kind === "return" && step.func === "lookup"));
+  assert.equal((await server.request("/missing-route")).status, 404);
+  const missing = (await server.wait(2)).find(record => record.result.status === 404);
+  assert.deepEqual(missing.steps, []);
+  assert.equal(missing.result.line, 0);
 });
 
 test("Flask masks a secret from the request JSON even after the app aliases and echoes it", async (t) => {

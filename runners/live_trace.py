@@ -41,6 +41,16 @@ def profile_event(frame, event, arg):
             current.incomplete = True
 
 
+def enter_request(trace):
+    # Worker threads inherit the hooks. Install them on the server's main thread
+    # only once it handles a request, after framework imports and startup.
+    if sys.gettrace() is not trace_event:
+        sys.settrace(trace_event)
+    if sys.getprofile() is not profile_event:
+        sys.setprofile(profile_event)
+    return active_request.set(trace)
+
+
 class SqlContext:
     fallback = threading.local()
 
@@ -111,7 +121,7 @@ class RequestTrace(Trace):
             return
         with self.lock:
             now = time.perf_counter()
-            first = self.steps[0] if self.steps else {"file": self.options["roots"][0], "line": 1}
+            first = self.steps[0] if self.steps else {"file": self.options["roots"][0], "line": 0}
             preview = "<response too large to preview>" if self.body_size > MAX_BODY else response_preview(
                 self, bytes(self.body), self.content_type, "utf-8")
             self.result = {"kind": "request", "file": first["file"], "line": first["line"],
@@ -199,7 +209,7 @@ def wrap_asgi(app, options):
                 trace.response_chunk(message.get("body", b""))
             await send(message)
 
-        token = active_request.set(trace)
+        token = enter_request(trace)
         crashed = True
         try:
             await app(scope, traced_receive, traced_send)
@@ -278,7 +288,7 @@ def wrap_wsgi(app, options):
             return traced_write
 
         def iterate():
-            token = active_request.set(trace)
+            token = enter_request(trace)
             crashed = True
             response = None
             original_input = environ.get("wsgi.input")
@@ -295,7 +305,7 @@ def wrap_wsgi(app, options):
                     try:
                         yield chunk
                     finally:
-                        token = active_request.set(trace)
+                        token = enter_request(trace)
                 crashed = False
             finally:
                 try:
@@ -358,8 +368,6 @@ class ServerImports:
         wrap_sqlite(SqlContext())
         threading.settrace(trace_event)
         threading.setprofile(profile_event)
-        sys.settrace(trace_event)
-        sys.setprofile(profile_event)
 
     def uvicorn(self, module):
         load = module.Config.load
