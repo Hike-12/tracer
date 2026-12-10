@@ -114,6 +114,20 @@ export class InspectorPanel implements vscode.Disposable {
     this.show("story");
   }
 
+  clearSample(editedFile?: string): void {
+    const story = this.lineStory;
+    if (!story) return;
+    if (editedFile) {
+      const key = normalizedFilePath(editedFile);
+      if (![story.target, story.entry, ...story.steps].some(place => place && normalizedFilePath(place.file) === key)) return;
+    }
+    this.lineStory = undefined;
+    this.preferredTab = "story";
+    this.refresh();
+    if (editedFile) void this.panel?.webview.postMessage({ type: "notice",
+      message: "The code changed. Choose Show Data Shape Here to update the sample." });
+  }
+
   show(preferredTab?: "response" | "story"): void {
     if (preferredTab === "response") this.lineStory = undefined;
     this.preferredTab = preferredTab;

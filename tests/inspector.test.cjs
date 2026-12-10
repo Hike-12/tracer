@@ -10,7 +10,7 @@ const root = path.resolve(__dirname, "..");
 
 function loadInspector(vscode = {}, home) {
   const source = buildSync({
-    stdin: { contents: 'export * from "./src/exportLogs"; export * from "./src/inspectionModel"; export * from "./src/dataStory"; export * from "./src/ghostText"; export * from "./src/traceStore"; export * from "./src/serverCommand"; export * from "./src/liveRequests";', resolveDir: root },
+    stdin: { contents: 'export * from "./src/exportLogs"; export * from "./src/inspectionModel"; export * from "./src/dataStory"; export * from "./src/ghostText"; export * from "./src/traceStore"; export * from "./src/serverCommand"; export * from "./src/liveRequests"; export * from "./src/inspectorPanel";', resolveDir: root },
     write: false, bundle: true, platform: "node", external: ["vscode"],
   }).outputFiles[0].text;
   const module = { exports: {} };
@@ -228,6 +228,31 @@ test("Editing either end of a call removes its stale jump across later snapshots
   assert(!store.get(repo).calls.some(hop => hop.callerFile === app));
   store.replace(fixture, new Set([normalizedFilePath(app)]));
   assert(!store.get(repo).calls.some(hop => hop.callerFile === app));
+});
+
+test("A sample survives a history refresh and clears when a file on its path changes", () => {
+  const messages = [];
+  let receive;
+  const panel = { onDidDispose() {}, reveal() {}, webview: {
+    asWebviewUri: file => file, onDidReceiveMessage: fn => { receive = fn; return { dispose() {} }; },
+    postMessage: msg => messages.push(msg),
+  } };
+  const { InspectorPanel, TraceStore } = loadInspector({
+    window: { createWebviewPanel: () => panel }, ViewColumn: { Beside: 2 }, Uri: { joinPath: path.join },
+  });
+  const inspector = new InspectorPanel(root, new TraceStore(), { view: { history: [] } }, async () => false);
+  const story = { entry: { file: app, line: 1 }, target: { file: repo, line: 4 }, steps: [], notes: [] };
+  inspector.showDataStory(story);
+  receive({ type: "ready" });
+  assert.equal(messages.at(-1).lineStory, story);
+  inspector.refresh();
+  assert.equal(messages.at(-1).type, "history");
+  inspector.clearSample(packageFile);
+  assert.equal(messages.length, 2);
+  inspector.clearSample(app);
+  assert.equal(messages.at(-2).type, "snapshot");
+  assert.equal(messages.at(-2).lineStory, undefined);
+  assert.equal(messages.at(-1).type, "notice");
 });
 
 test("Markdown includes scoped flow, SQL, line details, and source-mapped crash frames", () => {

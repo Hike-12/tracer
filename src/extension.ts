@@ -127,6 +127,7 @@ export function activate(context: vscode.ExtensionContext): void {
     run = undefined;
     pinnedRequest = liveRun = undefined;
     store.clear();
+    inspector.clearSample();
     decorations.reset();
     edited.clear();
     refresh();
@@ -322,6 +323,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (document.uri.scheme !== "file" || !contentChanges.length) {
         return;
       }
+      if (document.languageId === "python") inspector.clearSample(document.uri.fsPath);
       if (run) {
         edited.add(normalizedFilePath(document.uri.fsPath));
       }
