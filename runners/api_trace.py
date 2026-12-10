@@ -361,6 +361,8 @@ def run_request(trace, file, root, options):
     request, target = options["request"], options["target"]
     for fields in (request.get("headers", {}), request.get("pathParams", {}), request.get("body")):
         remember_json_secrets(trace, fields)
+    trace.request_sample = trace.safe_value(request["body"]) if "body" in request else None
+    trace.steps = []
     for key, value in parse_qsl(request.get("query", "").lstrip("?"), keep_blank_values=True):
         if SECRET_NAME.search(key):
             trace.hide(value)

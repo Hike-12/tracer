@@ -79,6 +79,10 @@ test("FastAPI TestClient traces a mounted router, service, and SQLite repo", () 
   assert.equal(store.result.path, "/api/items/20");
   assert.equal(store.result.queryCount, 1);
   assert.equal(snapshot.queryCount, 1);
+  assert.deepEqual(snapshot.requestSample, { tag: "test" });
+  assert.deepEqual(snapshot.steps.filter((step) => step.kind === "call")
+    .map((step) => step.func).filter((name) => ["lookup", "get_item", "fetch"].includes(name)),
+    ["lookup", "get_item", "fetch"]);
   assert.equal(snapshot.sql.length, 1);
   assert.equal(snapshot.sql[0].hopId, trace("repo.py").calls.find((call) => call.funcName === "fetch").id);
   assert.equal(trace("main.py"), undefined);

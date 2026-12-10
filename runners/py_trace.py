@@ -4,6 +4,7 @@ import atexit
 import dis
 import itertools
 import json
+import math
 import os
 import re
 import runpy
@@ -13,6 +14,7 @@ import sys
 import threading
 import time
 from functools import lru_cache
+from types import FunctionType, GetSetDescriptorType, MemberDescriptorType, MethodType, ModuleType
 
 
 SECRET_NAME = re.compile(r"KEY|SECRET|TOKEN|PASSWORD|AUTH|COOKIE", re.IGNORECASE)
@@ -35,6 +37,41 @@ class TraceError(Exception):
 
 def truncate(text, limit):
     return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def class_fields(kind):
+    return type.__dict__["__dict__"].__get__(kind)
+
+
+def object_fields(value):
+    kind = type(value)
+    parents = type.__dict__["__mro__"].__get__(kind)
+    if any(parent is type or parent is ModuleType or parent is FunctionType or parent is MethodType for parent in parents):
+        return None
+    row_module = sys.modules.get("sqlalchemy.engine.row")
+    if row_module is not None and kind is vars(row_module).get("Row"):
+        # Use the installed Row type's own storage interface, never a lookalike's property.
+        mapping = class_fields(kind).get("_mapping")
+        if type(mapping) is property:
+            return dict(mapping.fget(value))
+    namespaces = [class_fields(parent) for parent in parents]
+    storage = next((fields["__dict__"] for fields in namespaces if "__dict__" in fields), None)
+    raw = storage.__get__(value, kind) if type(storage) is GetSetDescriptorType else None
+    fields = {key: item for key, item in itertools.islice(raw.items(), 48)
+              if type(key) is str and not key.startswith("_")} if type(raw) is dict else {}
+    dataclass = next((namespace["__dataclass_fields__"] for namespace in namespaces
+                      if type(namespace.get("__dataclass_fields__")) is dict), None)
+    if dataclass is not None:
+        for name in itertools.islice(dataclass, 48):
+            if type(name) is not str or name.startswith("_") or name in fields:
+                continue
+            descriptor = next((namespace[name] for namespace in namespaces if name in namespace), None)
+            if type(descriptor) is MemberDescriptorType:
+                try:
+                    fields[name] = descriptor.__get__(value, kind)
+                except AttributeError:
+                    pass
+    return fields or ({} if dataclass is not None else None)
 
 
 @lru_cache(maxsize=2048)
@@ -79,6 +116,10 @@ class Trace:
         self.exception_origins = {}
         self.capturing = True
         self.result = None
+        self.request_sample = None
+        self.steps = None
+        self.step_limit = 300
+        self.truncated = False
         self.error = None
         self.secrets = set()
         self.last_publish = 0.0
@@ -130,13 +171,15 @@ class Trace:
         kind = type(value)
         if kind is str:
             return truncate(self.scrub(value), 240)
-        if value is None or kind in (bool, float):
+        if value is None or kind is bool:
             return value
+        if kind is float:
+            return value if math.isfinite(value) else str(value)
         if kind is int:
             return value if value.bit_length() < 512 else "<large int>"
         if kind is bytes:
             return "<bytes({})>".format(len(value))
-        if kind in (list, tuple, set, frozenset, dict):
+        if any(kind is primitive for primitive in (list, tuple, set, frozenset, dict)):
             if depth >= 3:
                 return "<{}({})>".format(kind.__name__, len(value))
             if kind is dict:
@@ -158,8 +201,11 @@ class Trace:
             if len(value) > 8:
                 result.append("… {} more".format(len(value) - 8))
             return result
-        # Do not invoke a user-defined repr, iterator, or property from the trace hook.
-        return "<{}>".format(truncate(kind.__name__, 64))
+        if depth < 3:
+            fields = object_fields(value)
+            if fields is not None:
+                return self.safe_value(fields, depth)
+        return "<{}>".format(truncate(type.__dict__["__name__"].__get__(kind), 64))
 
     def value(self, name, value):
         if SECRET_NAME.search(name):
@@ -167,7 +213,10 @@ class Trace:
             return {"summary": "***", "preview": "***"}
         safe = self.safe_value(value)
         kind = type(value)
-        summary = "{}({})".format(kind.__name__, len(value)) if kind in (list, tuple, dict, set, frozenset, bytes) else repr(safe)
+        if any(kind is primitive for primitive in (list, tuple, dict, set, frozenset, bytes)):
+            summary = "{}({})".format(kind.__name__, len(value))
+        else:
+            summary = json.dumps(safe, ensure_ascii=False, separators=(",", ":")) if type(safe) is dict else repr(safe)
         preview = json.dumps(safe, indent=2, ensure_ascii=True) if isinstance(safe, (list, dict)) else repr(safe)
         return {"summary": truncate(summary, 80), "preview": truncate(preview, 1200)}
 
@@ -196,6 +245,11 @@ class Trace:
                     "durationMs": (now - self.started) * 1000}
         if self.result is not None:
             snapshot["result"] = self.result
+        if self.request_sample is not None:
+            snapshot["requestSample"] = self.request_sample
+        if self.steps is not None:
+            snapshot["steps"] = self.steps
+            snapshot["stepsTruncated"] = self.truncated
         if self.error is not None:
             snapshot["error"] = self.error
         if self.failure is not None and (outcome == "error" or (self.result or {}).get("status", 0) >= 500):
@@ -220,8 +274,9 @@ class Trace:
             return
         row = self.row(state["file"], state["line"])
         current = self.locals(frame)
+        previous = state["values"]
         if row is not None:
-            changed = {name: value for name, value in current.items() if state["values"].get(name) != value}
+            changed = {name: value for name, value in current.items() if previous.get(name) != value}
             row["count"] += 1
             row["elapsedMs"] += (now - state["line_at"]) * 1000
             row["values"] = dict(itertools.islice(changed.items(), MAX_VALUES))
@@ -235,8 +290,31 @@ class Trace:
             row["last"].append(sample)
             if len(row["last"]) > 5:
                 row["last"].pop(0)
+        step = state.pop("step", None)
+        if step is not None:
+            if row is not None:
+                step["values"] = row["values"]
+            removed = sorted(previous.keys() - current.keys())
+            if removed:
+                step["removed"] = removed
+            if state.get("exc") and state.get("failure_line") == step["line"]:
+                failure = state["failure"]
+                step["exception"] = "{}: {}".format(failure["type"], failure["message"])
         state["values"] = current
         state["line"] = None
+
+    def record_step(self, state, line, kind, values=None):
+        if self.steps is None or state["frame"].f_code.co_name == "<module>":
+            return None
+        if len(self.steps) >= self.step_limit:
+            self.truncated = True
+            return None
+        step = {"kind": kind, "file": state["file"], "line": line,
+                "func": state["frame"].f_code.co_name, "callId": state["id"]}
+        if values:
+            step["values"] = values
+        self.steps.append(step)
+        return step
 
     def add_hop(self, frame, state, value, unwinding):
         if frame.f_code.co_name == "<module>":
@@ -250,6 +328,7 @@ class Trace:
                "durationMs": state["duration"], "locals": state["values"]}
         if not unwinding:
             hop["returnSummary"] = self.value("", value)
+            self.record_step(state, frame.f_lineno, "return", {"return": hop["returnSummary"]})
         elif state.get("failure"):
             hop["failure"] = state["failure"]
         for target in (calls,) if caller_file == file else (calls, self.file(caller_file)["calls"]):
@@ -260,11 +339,20 @@ class Trace:
     def exception(self, file, line, error):
         row = self.row(file, line)
         if row is not None:
-            try:
-                message = str(error)
-            except Exception:
-                message = "<unavailable>"
-            row["exception"] = {"type": type(error).__name__, "message": truncate(self.scrub(message), 500), "line": line}
+            row["exception"] = {"type": type.__dict__["__name__"].__get__(type(error)),
+                                "message": self.exception_message(error, 500), "line": line}
+
+    def exception_message(self, error, limit):
+        args = BaseException.args.__get__(error)
+        if not args:
+            return ""
+        if len(args) == 1:
+            value = self.safe_value(args[0])
+            is_key_error = any(parent is KeyError for parent in type.__dict__["__mro__"].__get__(type(error)))
+            message = value if type(value) is str and not is_key_error else repr(value)
+        else:
+            message = repr(tuple(self.safe_value(value) for value in args[:8]))
+        return truncate(self.scrub(message), limit)
 
     def capture_failure(self, frame, file, line, error, traceback):
         stack = []
@@ -287,12 +375,8 @@ class Trace:
             self.exception_origins[identity] = origin
             if len(self.exception_origins) > 64:
                 self.exception_origins.pop(next(iter(self.exception_origins)))
-        try:
-            message = str(error)
-        except Exception:
-            message = "<unavailable>"
         failure = {"file": source, "line": source_line, "func": failed.f_code.co_name,
-                   "type": type(error).__name__, "message": truncate(self.scrub(message), 1500),
+                   "type": type.__dict__["__name__"].__get__(type(error)), "message": self.exception_message(error, 1500),
                    "stack": stack, "locals": origin[1]}
         return failure
 
@@ -322,6 +406,7 @@ class Trace:
                              "caller": caller, "args": self.locals(frame, arguments=True),
                              "duration": 0.0, "exc": False}
                     self.frames[frame_id] = state
+                    self.record_step(state, frame.f_code.co_firstlineno, "call", state["args"])
                 state["active_at"] = now
                 return self.trace
             if state is None:
@@ -329,6 +414,8 @@ class Trace:
             if event == "line":
                 self.finish_line(state, frame, now)
                 state.update(line=frame.f_lineno, line_at=time.perf_counter(), exc=False)
+                if self.steps is not None:
+                    state["step"] = self.record_step(state, frame.f_lineno, "line")
             elif event == "exception" and not isinstance(arg[1], (StopIteration, StopAsyncIteration, GeneratorExit)):
                 state["failure"] = self.capture_failure(frame, state["file"], frame.f_lineno, arg[1], arg[2])
                 state["failure_line"] = frame.f_lineno
@@ -524,7 +611,7 @@ def run_traced(file, roots, timeout_ms, include_libraries, operation, runner_fil
     except SystemExit as error:
         outcome = "completed" if error.code in (None, 0) else "error"
     except TraceError as error:
-        trace.error = truncate(trace.scrub(str(error)), 500)
+        trace.error = trace.exception_message(error, 500)
         outcome = "error"
     except BaseException as error:
         outcome = "error"

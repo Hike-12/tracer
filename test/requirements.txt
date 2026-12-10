@@ -1,4 +1,5 @@
 fastapi
+SQLAlchemy
 uvicorn
 httpx
 Flask

@@ -103,6 +103,7 @@ test("FastAPI live capture handles overlapping HTTP requests, worker threads, an
   assert.equal(response.status, 201);
   const post = (await server.wait(3)).find((snapshot) => snapshot.result.method === "POST");
   assert.doesNotMatch(JSON.stringify(post), /(?:live|request)-secret-value/);
+  assert.deepEqual(post.requestSample, { tag: "fixture", token: "***" });
   assert.equal(JSON.parse(post.result.bodyPreview).authorization, "***");
   assert.equal((await server.request("/api/items/failure")).status, 500);
   const failure = (await server.wait(4)).find((snapshot) => snapshot.result.status === 500);

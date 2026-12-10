@@ -7,7 +7,6 @@ import sys
 import tempfile
 import threading
 import time
-from types import GetSetDescriptorType
 import uuid
 from importlib.machinery import PathFinder
 from urllib.parse import parse_qsl
@@ -65,8 +64,8 @@ class RequestTrace(Trace):
         self.body = bytearray()
         self.body_size = 0
         self.steps = []
+        self.step_limit = MAX_STEPS
         self.incomplete = False
-        self.truncated = False
         self.request_body = bytearray()
         for name, value in [*headers, *parse_qsl(query[:16384])]:
             self.secret(name, value)
@@ -80,61 +79,6 @@ class RequestTrace(Trace):
     def publish(self, outcome="running"):
         pass
 
-    def safe_value(self, value, depth=0):
-        kind = type(value)
-        parents = type.__getattribute__(kind, "__mro__")
-        pydantic = sys.modules.get("pydantic.main")
-        model = pydantic and vars(pydantic).get("BaseModel")
-        if (model is not None and model in parents) or any("__dataclass_fields__" in vars(parent) for parent in parents):
-            descriptor = next((vars(parent)["__dict__"] for parent in parents if "__dict__" in vars(parent)), None)
-            if isinstance(descriptor, GetSetDescriptorType):
-                fields = descriptor.__get__(value, kind)
-                if type(fields) is dict:
-                    return {"type": kind.__name__, "fields": super().safe_value(fields, depth)}
-        return super().safe_value(value, depth)
-
-    def record(self, state, line, kind, values=None):
-        if len(self.steps) >= MAX_STEPS:
-            self.truncated = True
-            return None
-        if kind == "call" and state["frame"].f_code.co_name == "<module>":
-            return None
-        step = {"kind": kind, "file": state["file"], "line": line,
-                "func": state["frame"].f_code.co_name, "callId": state["id"]}
-        self.steps.append(step)
-        if values:
-            step["values"] = values
-        return step
-
-    def trace(self, frame, event, arg):
-        if event == "call" and not self.file_for(frame.f_code.co_filename):
-            return None
-        with self.lock:
-            previous = self.frames.get(id(frame))
-            callback = super().trace(frame, event, arg)
-            state = self.frames.get(id(frame))
-            if state and event == "call" and previous is not state:
-                self.record(state, frame.f_code.co_firstlineno, "call", state["args"])
-            elif state and event == "line":
-                state["step"] = self.record(state, frame.f_lineno, "line")
-            return callback
-
-    def finish_line(self, state, frame, now):
-        super().finish_line(state, frame, now)
-        step = state.pop("step", None)
-        if step is not None:
-            row = self.file(step["file"])["lines"].get(step["line"])
-            if row:
-                step["values"] = row["values"]
-            if state.get("exc") and state.get("failure_line") == step["line"]:
-                failure = state["failure"]
-                step["exception"] = "{}: {}".format(failure["type"], failure["message"])
-
-    def add_hop(self, frame, state, value, unwinding):
-        super().add_hop(frame, state, value, unwinding)
-        if frame.f_code.co_name != "<module>" and not unwinding:
-            self.record(state, frame.f_lineno, "return", {"return": self.value("", value)})
-
     def remember_body(self, chunk, complete):
         if self.request_body is None:
             return
@@ -145,7 +89,9 @@ class RequestTrace(Trace):
         if complete and self.request_body:
             data, self.request_body = self.request_body, None
             try:
-                remember_json_secrets(self, json.loads(data))
+                parsed = json.loads(data)
+                remember_json_secrets(self, parsed)
+                self.request_sample = self.safe_value(parsed)
             except (ValueError, RecursionError):
                 pass
 
@@ -175,8 +121,6 @@ class RequestTrace(Trace):
                            "queryDurationMs": self.query_duration, "bodyPreview": preview,
                            "contentType": self.content_type}
             snapshot = self.snapshot("error" if crashed or self.status >= 500 else "completed", now)
-            snapshot["steps"] = self.steps
-            snapshot["stepsTruncated"] = self.truncated
             if self.incomplete:
                 snapshot["error"] = "Some trace events could not be captured."
             record = {"id": self.id, "receivedAt": self.received_at, "snapshot": self.scrub_snapshot(snapshot)}
@@ -199,6 +143,8 @@ class RequestTrace(Trace):
                 os.unlink(temporary)
 
     def scrub_snapshot(self, value, key=""):
+        if key == "requestSample":
+            return self.scrub_sample(value)
         if isinstance(value, dict):
             return {name: self.scrub_snapshot(item, name) for name, item in value.items()}
         if isinstance(value, list):
@@ -206,6 +152,13 @@ class RequestTrace(Trace):
         if isinstance(value, str) and key in {"summary", "preview", "bodyPreview", "message", "exception", "path", "statement"}:
             return self.scrub_known(value)
         return value
+
+    def scrub_sample(self, value):
+        if type(value) is dict:
+            return {self.scrub_known(name): self.scrub_sample(item) for name, item in value.items()}
+        if type(value) is list:
+            return [self.scrub_sample(item) for item in value]
+        return self.scrub_known(value) if type(value) is str else value
 
 
 def read_generation(options):
