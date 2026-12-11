@@ -1,0 +1,17 @@
+{
+  "input": {
+    "region": "in-mh",
+    "coupon": "save10",
+    "items": [
+      {"sku": "canvas", "qty": 2},
+      {"sku": "tea", "qty": 1}
+    ]
+  },
+  "returns": {
+    "load_catalog": {
+      "CANVAS": {"title": "Canvas bag", "price_cents": 1250},
+      "TEA": {"title": "Tea set", "price_cents": 3600}
+    },
+    "save_quote": {"id": "Q-1"}
+  }
+}
