@@ -106,7 +106,7 @@ export function activate(context: vscode.ExtensionContext): void {
     });
   }
 
-  async function playSample(id: string, input: SampleInput): Promise<void> {
+  async function playSample(id: string, input: SampleInput, showResult: boolean): Promise<void> {
     if (!vscode.workspace.isTrusted) return;
     followRequests = false;
     const revision = ++requestRevision;
@@ -130,7 +130,7 @@ export function activate(context: vscode.ExtensionContext): void {
       };
       savedRun = undefined;
       display(record);
-      inspector.showSampleRun(record.run.id, !!issue);
+      inspector.showSampleRun(record.run.id, showResult || !!issue);
       save(record);
       refresh();
     } catch (error) {

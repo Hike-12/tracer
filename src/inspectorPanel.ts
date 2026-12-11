@@ -19,23 +19,23 @@ export interface PanelHistory {
 
 interface PanelActions {
   openRun(id: string): Promise<boolean>;
-  play(id: string, input: SampleInput): Promise<void>;
+  play(id: string, input: SampleInput, showResult: boolean): Promise<void>;
   highlightSample(mark?: SampleMark): void;
 }
 
-export function inspectorHtml(script: string, styles: string, source: string, nonce: string): string {
+export function inspectorHtml(script: string, styles: string, source: string, nonce: string, mark: string): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src ${source}; connect-src 'none';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src ${source}; img-src ${source}; connect-src 'none';">
   <link rel="stylesheet" href="${styles}">
   <title>InlineTrace</title>
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><span class="brand-mark" aria-hidden="true">↳</span> InlineTrace</div>
+    <div class="brand"><img class="brand-mark" alt="" src="${mark}" width="20" height="20">InlineTrace</div>
     <div class="top-actions">
       <details class="menu" id="runs-menu">
         <summary>Runs</summary>
@@ -46,7 +46,7 @@ export function inspectorHtml(script: string, styles: string, source: string, no
         </div>
       </details>
       <details class="menu" id="record-menu">
-        <summary id="record-label">Record requests</summary>
+        <summary id="record-label" aria-label="Record requests"><span class="record-full">Record requests</span><span class="record-short">Record</span></summary>
         <div class="menu-body server-menu">
           <p id="server-status" class="muted" role="status">Use your usual local server command, then send a request.</p>
           <button type="button" class="primary" id="record">Start recording</button>
@@ -59,40 +59,50 @@ export function inspectorHtml(script: string, styles: string, source: string, no
   </header>
   <p id="notice" class="notice" role="status" hidden></p>
   <main>
-    <section id="home" class="home content">
-      <div class="home-start">
-        <h1>See what your code does to a value</h1>
-        <p>Start with a Python function and some JSON. Step through each change without starting your app or connecting to a database.</p>
-        <div class="actions">
-          <button type="button" class="primary" id="try-function">Try a function</button>
-          <button type="button" class="secondary" id="try-demo">Try the demo</button>
-        </div>
+    <section id="home" class="content home" aria-labelledby="home-title">
+      <h1 id="home-title">Follow a value through Python</h1>
+      <p class="home-intro">Give a function some JSON. See what changes on each line or go straight to the result, with your server off.</p>
+      <div class="actions home-actions">
+        <button type="button" class="primary" id="try-demo">Try the demo</button>
+        <button type="button" class="secondary" id="try-function">Try a function</button>
       </div>
-      <ol class="quick-guide">
-        <li><strong>Pick a function</strong><span>Click <b>Try with JSON</b> above it in your editor.</span></li>
-        <li><strong>Give it a value</strong><span>Paste JSON or start with an example.</span></li>
-        <li><strong>Follow it</strong><span>Use <b>Next step</b> to see changes or <b>Final</b> for the result.</span></li>
-      </ol>
+      <section class="quick-example" aria-labelledby="example-title">
+        <h2 id="example-title">A step in InlineTrace</h2>
+        <dl>
+          <div><dt>Input</dt><dd><code>{<span class="json-key">"quantity"</span>: <span class="json-literal">2</span>}</code></dd></div>
+          <div><dt>Line</dt><dd><code>cart[<span class="json-string">"quantity"</span>] += 1</code></dd></div>
+          <div><dt>Result</dt><dd><code>{<span class="json-key">"quantity"</span>: <span class="json-literal">3</span>}</code></dd></div>
+        </dl>
+        <p class="muted">In your editor, look for <strong>Try with JSON</strong> above a function.</p>
+      </section>
     </section>
-    <section id="input" class="content input-view" hidden>
+    <section id="input" class="content input-view" aria-labelledby="input-title" hidden>
       <div class="heading">
-        <div>
+        <div class="target">
+          <p class="muted">Try with JSON</p>
           <h1 id="input-title">Try with JSON</h1>
           <button type="button" class="source" id="input-source"></button>
         </div>
-        <button type="button" class="quiet" id="choose-function">Pick another function</button>
+        <button type="button" class="quiet" id="choose-function">Change function</button>
       </div>
       <form id="input-form" novalidate>
-        <div class="label-row">
-          <label for="input-json">Input JSON</label>
-          <button type="button" class="quiet" id="use-example">Use example</button>
-        </div>
         <div class="argument-row" id="argument-row">
           <label for="argument">Pass into</label>
           <select id="argument"></select>
         </div>
-        <p class="muted" id="input-hint"></p>
-        <textarea id="input-json" rows="8" maxlength="64000" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="input-hint"></textarea>
+        <p class="muted field-hint" id="input-hint" hidden></p>
+        <div class="code-panel">
+          <div class="code-toolbar">
+            <label for="input-json">Input JSON</label>
+            <button type="button" class="quiet" id="use-example">Use example</button>
+          </div>
+          <textarea id="input-json" rows="9" maxlength="64000" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="input-hint" aria-errormessage="form-error"></textarea>
+        </div>
+        <p id="form-error" class="error" role="alert" hidden></p>
+        <div class="actions play-row">
+          <button type="submit" id="play" class="primary">Play sample</button>
+          <button type="submit" id="play-final" class="secondary">Run to result</button>
+        </div>
         <details class="extras" id="extras">
           <summary>Extra inputs <span id="extra-count" class="muted"></span></summary>
           <div class="extra-fields">
@@ -106,16 +116,11 @@ export function inspectorHtml(script: string, styles: string, source: string, no
             <textarea id="set-values" rows="2" maxlength="64000" spellcheck="false" aria-label="Variables to set as JSON" placeholder='{"discount": 10}'></textarea>
           </div>
         </details>
-        <p id="form-error" class="error" role="alert" hidden></p>
-        <div class="actions play-row">
-          <button type="submit" id="play" class="primary">Play sample</button>
-          <span class="muted">Works with the server off.</span>
-        </div>
       </form>
     </section>
-    <section id="replay" class="replay" hidden>
+    <section id="replay" class="replay" aria-labelledby="run-title" hidden>
       <div class="heading run-heading">
-        <div class="run-title">
+        <div class="target">
           <div class="run-meta"><span id="run-kind"></span><span id="run-status"></span></div>
           <h1 id="run-title"></h1>
         </div>
@@ -131,33 +136,49 @@ export function inspectorHtml(script: string, styles: string, source: string, no
           </details>
         </div>
       </div>
+      <nav class="navigation" aria-label="Step controls">
+        <div class="actions step-controls">
+          <button type="button" id="back" class="secondary">Back</button>
+          <button type="button" id="next" class="primary">Next step</button>
+          <button type="button" id="final" class="secondary">Final</button>
+        </div>
+        <span id="position" class="muted"></span>
+        <progress id="progress" aria-hidden="true" hidden></progress>
+      </nav>
       <div class="step-layout">
-        <nav class="path" aria-label="Run steps">
-          <div class="path-heading">
-            <h2>Steps</h2>
-            <label class="check" id="all-lines-label"><input id="all-lines" type="checkbox"> All lines</label>
+        <details class="path" id="step-list">
+          <summary class="path-toggle">Steps</summary>
+          <div class="path-content">
+            <div class="path-heading" id="path-heading">
+              <h2>Steps</h2>
+              <label class="check" id="all-lines-label"><input id="all-lines" type="checkbox"> All lines</label>
+            </div>
+            <div class="path-scroll" id="path-scroll">
+              <ol id="steps" aria-label="Run steps. Use the arrow keys to browse."></ol>
+              <button type="button" class="quiet" id="show-more-steps" hidden>Show more steps</button>
+            </div>
           </div>
-          <ol id="steps"></ol>
-          <button type="button" class="quiet" id="show-more-steps" hidden>Show more steps</button>
-        </nav>
-        <section class="step" aria-labelledby="step-title">
-          <div id="step-main">
+        </details>
+        <section class="step" id="step" aria-labelledby="step-title">
+          <div class="step-content">
             <div class="step-heading">
-              <h2 id="step-title" aria-live="polite"></h2>
+              <h2 id="step-title" tabindex="-1" aria-live="polite"></h2>
               <button type="button" class="source" id="step-source" hidden></button>
             </div>
             <p class="muted" id="step-message" hidden></p>
-            <p class="error" id="step-error" role="status" hidden></p>
-            <button type="button" class="secondary" id="supply-return" hidden>Give sample return</button>
-            <div id="changes" hidden></div>
-            <section id="values" aria-label="Values" hidden>
-              <div class="label-row">
-                <label for="value-select" id="value-label">Values here</label>
+            <div class="step-problem" id="step-problem" hidden>
+              <p id="step-error" role="status"></p>
+              <button type="button" class="primary" id="supply-return" hidden>Give sample return</button>
+            </div>
+            <section id="values" class="code-panel" aria-labelledby="value-label" hidden>
+              <div class="code-toolbar">
+                <h3 id="value-label">Values</h3>
                 <select id="value-select" aria-label="Value to show"></select>
-                <button type="button" class="quiet" id="copy-value">Copy JSON</button>
+                <button type="button" class="quiet" id="copy-value" aria-live="polite">Copy JSON</button>
               </div>
               <pre id="value" tabindex="0" aria-label="JSON at this step"></pre>
             </section>
+            <div id="changes" hidden></div>
             <details id="recorded-value" class="extras" hidden>
               <summary>Recorded value</summary>
               <pre id="observed" tabindex="0"></pre>
@@ -169,12 +190,6 @@ export function inspectorHtml(script: string, styles: string, source: string, no
             </details>
           </div>
         </section>
-        <div class="navigation" aria-label="Step controls">
-          <button type="button" id="back" class="secondary">Back</button>
-          <span id="position" aria-live="polite"></span>
-          <button type="button" id="next" class="primary">Next step</button>
-          <button type="button" id="final" class="secondary">Final</button>
-        </div>
       </div>
     </section>
   </main>
@@ -283,7 +298,8 @@ export class InspectorPanel implements vscode.Disposable {
       this.lastScope = undefined;
     });
     const resource = (name: string) => webview.asWebviewUri(vscode.Uri.joinPath(media, name)).toString();
-    webview.html = inspectorHtml(resource("inspector.js"), resource("inspector.css"), webview.cspSource, randomBytes(16).toString("hex"));
+    webview.html = inspectorHtml(resource("inspector.js"), resource("inspector.css"),
+      webview.cspSource, randomBytes(16).toString("hex"), resource("activity.svg"));
   }
 
   refresh(force = false): void {
@@ -373,13 +389,14 @@ export class InspectorPanel implements vscode.Disposable {
           this.sampleError("Enter a valid line number and JSON for the variables to set.", form.id);
           return;
         }
-        await this.actions.play(form.id, { input, returns: returns.trim() || "{}", argument, setValues });
+        await this.actions.play(form.id, { input, returns: returns.trim() || "{}", argument, setValues },
+          message.showResult === true);
         return;
       }
       case "copy-value":
         if (typeof message.text === "string" && message.text.length <= 128_000) {
           await vscode.env.clipboard.writeText(message.text);
-          this.notice("Copied.");
+          void this.panel?.webview.postMessage({ type: "value-copied", request: message.request });
         }
         return;
     }

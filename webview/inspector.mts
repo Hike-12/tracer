@@ -19,6 +19,7 @@ const outputStep = -2;
 const allValues = "@all";
 const returnValue = "@return";
 const pageSize = 40;
+const splitLayout = matchMedia("(min-width: 590px)");
 
 let revision = 0;
 let replay: Playback | undefined;
@@ -27,8 +28,9 @@ let live: PanelHistory | undefined;
 let current: number | undefined;
 let showingInput = false;
 let busy = false;
-let watch = "";
+let watch: string | undefined;
 let valueText = "";
+let copyRequest = 0;
 let sequence: number[] = [];
 let pathLimit = pageSize;
 let lastPath = new Map<number, HTMLButtonElement>();
@@ -77,10 +79,12 @@ function source(id: string, location: SourceLocation | undefined, place: string,
   item.onclick = () => openSource(place, index);
 }
 
-function formBusy(value: boolean): void {
+function formBusy(value: boolean, showResult = false): void {
   busy = value;
   button("play").disabled = busy;
-  button("play").textContent = busy ? "Reading code…" : "Play sample";
+  button("play-final").disabled = busy;
+  button("play").textContent = busy && !showResult ? "Playing…" : "Play sample";
+  button("play-final").textContent = busy && showResult ? "Running…" : "Run to result";
   element("input-form").setAttribute("aria-busy", String(busy));
 }
 
@@ -88,9 +92,9 @@ function inputHint(): void {
   if (!form) return;
   const argument = select("argument").value;
   const required = form.parameters.filter(param => param.required).map(param => param.name);
-  element("input-hint").textContent = argument ? "Paste the JSON value for " + argument + "."
-    : required.length ? "Use one JSON field for each argument. Required: " + required.join(", ") + "."
-    : "Use {} for no arguments.";
+  visibleText("input-hint", argument || !form.parameters.length ? undefined
+    : required.length ? "Use the argument names as JSON keys. Include " + required.join(", ") + "."
+    : "Use the argument names as JSON keys or enter {} to use the defaults.");
 }
 
 function fillExample(): void {
@@ -100,6 +104,8 @@ function fillExample(): void {
   const value = demo && arg === form.parameters[0]?.name ? demo.input : arg ? form.example[arg] : form.example;
   edit("input-json").value = JSON.stringify(value ?? null, null, 2);
   if (demo) edit("sample-returns").value = JSON.stringify(demo.returns, null, 2);
+  visibleText("form-error");
+  edit("input-json").removeAttribute("aria-invalid");
   updateExtraCount();
   const editor = edit("input-json");
   editor.focus();
@@ -108,12 +114,14 @@ function fillExample(): void {
 }
 
 function updateExtraCount(): void {
-  const hasExtra = !!(edit("sample-returns").value.trim() || edit("set-values").value.trim());
-  element("extra-count").textContent = hasExtra ? "· set" : "";
+  const count = Number(!!edit("sample-returns").value.trim()) + Number(!!edit("set-values").value.trim());
+  visibleText("extra-count", count ? count + " set" : undefined);
 }
 
 function prepareForm(next: SampleForm): void {
-  element("input-title").textContent = next.name;
+  const title = element("input-title");
+  title.textContent = next.name;
+  title.title = next.name;
   source("input-source", next, "form");
   const available = next.parameters.filter(param => !param.variadic);
   select("argument").replaceChildren(
@@ -134,6 +142,7 @@ function prepareForm(next: SampleForm): void {
   edit("set-values").placeholder = next.watchLine && next.watch
     ? JSON.stringify({ [next.watch]: null }) : '{"discount": 10}';
   visibleText("form-error");
+  edit("input-json").removeAttribute("aria-invalid");
   visibleText("returns-hint", "Use a call's name and the JSON it should return.");
   formBusy(false);
   inputHint();
@@ -165,6 +174,7 @@ function submit(event: SubmitEvent): void {
     (!Number.isSafeInteger(setLine) ? "Enter the line number for the variables to set." : undefined) : undefined;
   const error = inputError || returnsError || setError;
   visibleText("form-error", error);
+  edit("input-json").setAttribute("aria-invalid", String(!!inputError));
   if (error) {
     if (inputError) edit("input-json").focus();
     else {
@@ -175,8 +185,9 @@ function submit(event: SubmitEvent): void {
     }
     return;
   }
-  formBusy(true);
-  send("play-sample", { id: form.id, input, argument, returns, setJson, setLine });
+  const showResult = event.submitter === button("play-final");
+  formBusy(true, showResult);
+  send("play-sample", { id: form.id, input, argument, returns, setJson, setLine, showResult });
 }
 
 function resultTitle(): string {
@@ -209,7 +220,11 @@ function drawPath(): void {
   if (sequence.at(-1) === outputStep) shown.add(sequence.length - 1);
   let last = -1;
   for (const index of shown) {
-    if (index > last + 1) content.append(node("li", "…", "path-gap"));
+    if (index > last + 1) {
+      const gap = node("li", "…", "path-gap");
+      gap.setAttribute("aria-hidden", "true");
+      content.append(gap);
+    }
     last = index;
     const step = sequence[index];
     const row = node("li");
@@ -217,13 +232,14 @@ function drawPath(): void {
     action.type = "button";
     const location = stepLocation(step);
     action.title = stepTitle(step) + (location?.line ? " · " + locationText(location) : "");
-    const marker = node("span", step === inputStep ? "↓" : step === outputStep ? "•" : String(index + (sequence[0] === inputStep ? 0 : 1)), "step-number");
+    const marker = node("span", step < 0 ? "" : String(index + (sequence[0] === inputStep ? 0 : 1)), "step-index");
     marker.setAttribute("aria-hidden", "true");
     const label = node("span", undefined, "step-link-label");
     label.append(node("span", stepTitle(step), "step-link-title"));
     if (location?.line) label.append(node("small", location.file.split(/[\\/]/).at(-1) + ":" + location.line));
     action.append(marker, label);
     action.onclick = () => choose(step, true);
+    action.tabIndex = step === (current ?? sequence[0]) ? 0 : -1;
     if (step === current) action.setAttribute("aria-current", "step");
     row.append(action);
     content.append(row);
@@ -243,26 +259,51 @@ function computeSequence(position?: "first" | "final"): void {
   if (position === "final") current = sequence.at(-1);
   else if (position === "first" || current === undefined) current = sequence[0];
   else if (!sequence.includes(current)) current = sequence.find(item => item > current!) ?? sequence.at(-1);
+  details("step-list").hidden = sequence.length < 2;
   drawPath();
   drawStep();
+  if (position) element("step").scrollTop = 0;
+  scrollPath();
 }
 
-function choose(step: number | undefined, follow = false): void {
-  if (!replay || step === undefined || step === current || !sequence.includes(step)) return;
+function scrollPath(): void {
+  const active = current === undefined ? undefined : lastPath.get(current);
+  const list = details("step-list");
+  if (!active || !list.open) return;
+  const scroller = splitLayout.matches ? list : element("path-scroll");
+  const frame = scroller.getBoundingClientRect();
+  const top = splitLayout.matches ? element("path-heading").getBoundingClientRect().bottom : frame.top;
+  const row = active.getBoundingClientRect();
+  if (row.top < top) scroller.scrollTop += row.top - top;
+  else if (row.bottom > frame.bottom) scroller.scrollTop += row.bottom - frame.bottom;
+}
+
+function makeStepTabStop(step: HTMLButtonElement): void {
+  const previous = element("steps").querySelector<HTMLButtonElement>("[tabindex='0']");
+  if (previous) previous.tabIndex = -1;
+  step.tabIndex = 0;
+}
+
+function choose(step: number | undefined, fromList = false): void {
+  if (!replay || step === undefined || (!fromList && step === current) || !sequence.includes(step)) return;
   const old = current;
   current = step;
   if (old !== undefined) lastPath.get(old)?.removeAttribute("aria-current");
   if (!lastPath.has(step)) drawPath();
   const active = lastPath.get(step);
-  active?.setAttribute("aria-current", "step");
-  drawStep();
-  if (follow) {
-    if (active && matchMedia("(min-width: 460px)").matches) {
-      active.scrollIntoView({ block: "nearest" });
-      document.querySelector<HTMLElement>(".step")!.scrollTop = 0;
-    } else element("step-title").scrollIntoView({ block: "nearest" });
+  if (active) {
+    active.setAttribute("aria-current", "step");
+    makeStepTabStop(active);
   }
-  if (follow && stepLocation(step)?.line) openSource(step === inputStep ? "input" : step === outputStep ? "output" : "step",
+  drawStep();
+  element("step").scrollTop = 0;
+  if (fromList && !splitLayout.matches) {
+    details("step-list").open = false;
+    element("step-title").focus({ preventScroll: true });
+  } else {
+    scrollPath();
+  }
+  if (stepLocation(step)?.line) openSource(step === inputStep ? "input" : step === outputStep ? "output" : "step",
     step >= 0 ? step : undefined, false);
 }
 
@@ -349,12 +390,17 @@ function json(pre: HTMLElement, value: JsonValue): string {
 }
 
 function drawValue(value?: JsonValue, text?: string): void {
+  copyRequest++;
   element("values").hidden = value === undefined && text === undefined;
-  button("copy-value").textContent = text === undefined ? "Copy JSON" : "Copy";
+  const copy = button("copy-value");
+  copy.dataset.label = text === undefined ? "Copy JSON" : "Copy";
+  copy.textContent = copy.dataset.label;
   if (text !== undefined) {
     element("value").textContent = text || "(empty)";
     valueText = text;
   } else valueText = value === undefined ? "" : json(element("value"), value);
+  copy.disabled = valueText.length > 128_000;
+  copy.title = copy.disabled ? "This value is too large to copy. Use Export trace under More." : "";
 }
 
 function drawJsonFields(value: JsonValue | undefined): void {
@@ -379,7 +425,7 @@ function drawLine(step: PlaybackStep, index: number): void {
   const picker = select("value-select");
   const output = step.output ?? (Object.hasOwn(step, "output") ? null : undefined);
   const returned = step.kind === "return" && output === undefined ? values.return : output;
-  const choice = watch && Object.hasOwn(values, watch) ? watch
+  const choice = watch && (watch === allValues || Object.hasOwn(values, watch)) ? watch
     : returned !== undefined ? returnValue : changed.length === 1 && Object.hasOwn(values, changed[0]) ? changed[0] : allValues;
   picker.replaceChildren(new Option("All values", allValues),
     ...(returned !== undefined ? [new Option(step.kind === "return" ? "Return value" : "Sample return", returnValue)] : []),
@@ -387,23 +433,31 @@ function drawLine(step: PlaybackStep, index: number): void {
   picker.hidden = picker.options.length < 2;
   picker.value = choice;
   function show(choice: string): void {
-    element("value-label").textContent = choice === returnValue ? "Value returned" : "Values here";
+    element("value-label").textContent = choice === returnValue ? step.kind === "return" ? "Returned" : "Sample return" : "Values";
     const selected = choice === allValues ? names.length ? values : undefined : choice === returnValue ? returned : values[choice];
     drawValue(selected);
     const focused = choice.startsWith("@") ? undefined : choice;
     drawChanges(findChanges(before, values, focused));
   }
   picker.onchange = () => {
-    watch = picker.value.startsWith("@") ? "" : picker.value;
+    watch = picker.value === returnValue ? undefined : picker.value;
     show(picker.value);
   };
   show(choice);
-  if (watch && !Object.hasOwn(values, watch) && step.kind === "line") {
-    visibleText("step-message", watch + " has no value in this function at this step.");
-  } else if (!step.note && !step.exception && !changed.length && !step.removed?.length && step.kind === "line") {
+  if (step.exception) {
+    showProblem(step.exception);
+  } else if (watch && watch !== allValues && !Object.hasOwn(values, watch) && step.kind !== "return") {
+    visibleText("step-message", watch + " is unavailable at this step.");
+  } else if (!names.length && returned === undefined) {
+    visibleText("step-message", "No local values on this step.");
+  } else if (!step.note && !changed.length && !step.removed?.length && step.kind === "line") {
     visibleText("step-message", "No values changed on this line.");
   }
-  visibleText("step-error", step.exception);
+}
+
+function showProblem(message?: string): void {
+  element("step-problem").hidden = !message;
+  element("step-error").textContent = message ?? "";
 }
 
 function allowNav(id: string, allowed: boolean): void {
@@ -416,13 +470,20 @@ function drawStep(): void {
   allowNav("back", at > 0);
   allowNav("next", at >= 0 && at < sequence.length - 1);
   allowNav("final", sequence.includes(outputStep) && index !== outputStep);
-  element("position").textContent = at >= 0 ? (at + 1) + " / " + sequence.length : "";
+  const startsWithInput = Number(sequence[0] === inputStep);
+  const endsWithResult = Number(sequence.at(-1) === outputStep);
+  const count = sequence.length - startsWithInput - endsWithResult;
+  visibleText("position", index !== undefined && index >= 0 ? (at + 1 - startsWithInput) + " of " + count : undefined);
+  const progress = element<HTMLProgressElement>("progress");
+  progress.max = Math.max(sequence.length, 1);
+  progress.value = at + 1;
+  progress.hidden = sequence.length < 2;
   select("value-select").hidden = true;
   details("recorded-value").hidden = true;
   button("supply-return").hidden = true;
-  element("value-label").textContent = "Values here";
+  element("value-label").textContent = "Values";
   visibleText("step-message");
-  visibleText("step-error");
+  showProblem();
   drawChanges([]);
   drawValue();
   if (index === undefined || !replay) {
@@ -440,8 +501,9 @@ function drawStep(): void {
   if (index === outputStep) {
     element("value-label").textContent = replay.kind === "example" ? "Sample JSON" : "Output";
     const issue = replay.issue?.message ?? (replay.failure && replay.failure.type + ": " + replay.failure.message);
-    visibleText("step-error", issue);
-    button("supply-return").hidden = !replay.issue?.call || !form;
+    const canSupply = !!replay.issue?.call && !!form;
+    showProblem(issue || (canSupply ? "Add a sample return to keep going." : undefined));
+    button("supply-return").hidden = !canSupply;
     if (replay.outputText !== undefined) drawValue(undefined, replay.outputText);
     else drawJsonFields(replay.output);
     if (replay.observed !== undefined) {
@@ -489,7 +551,9 @@ function drawRun(includePackages: boolean, position?: "first" | "final"): void {
     replay.state === "timeout" ? "Timed out" : replay.state === "error" ? "Stopped" : "";
   visibleText("run-status", status);
   element("run-status").className = replay.state === "error" ? "error" : "muted";
-  element("run-title").textContent = replay.title;
+  const title = element("run-title");
+  title.textContent = replay.title;
+  title.title = replay.title;
   button("edit-input").hidden = !form;
   details("more-menu").hidden = replay.kind === "example";
   button("copy-diagram").hidden = !replay.steps.length;
@@ -505,10 +569,15 @@ function history(saved?: PanelHistory): void {
   if (!saved) return;
   live = saved;
   const name = { stopped: "Record requests", starting: "Starting…", on: "Recording requests", off: "Recording paused" };
+  const short = { stopped: "Record", starting: "Starting…", on: "Recording", off: "Paused" };
   const action = { stopped: "Start recording", starting: "Starting…", on: "Pause recording", off: "Resume recording" };
   const help = { stopped: "Use your usual local server command, then send a request.",
     starting: "Waiting for the server command.", on: "Send a request and open it under Runs.", off: "The server can keep running." };
-  element("record-label").textContent = name[saved.state];
+  const record = element("record-label");
+  record.querySelector(".record-full")!.textContent = name[saved.state];
+  record.querySelector(".record-short")!.textContent = short[saved.state];
+  record.setAttribute("aria-label", name[saved.state]);
+  record.dataset.recording = String(saved.state === "on");
   element("server-status").textContent = saved.error ?? help[saved.state];
   button("record").textContent = action[saved.state];
   button("record").disabled = saved.state === "starting";
@@ -521,16 +590,19 @@ function history(saved?: PanelHistory): void {
   if (historyKey === key) return;
   historyKey = key;
   const list = element("run-list");
+  const date = new Intl.DateTimeFormat(undefined, {
+    month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit",
+  });
   list.replaceChildren(...saved.runs.map(run => {
     const row = node("li", undefined, "run-row");
     const open = node("button", undefined, "run-select");
     if (run.id === replay?.id) open.setAttribute("aria-current", "true");
-    open.title = run.label;
+    open.title = run.label + "\n" + date.format(run.date);
     open.append(node("span", run.label), node("small",
       [run.kind === "sample" ? "JSON sample" : run.kind === "test" ? "Test" : run.kind === "request" ? "Request" : "File",
-        new Date(run.date).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }), run.status].join(" · ")));
+        run.status, date.format(run.date)].join(" · ")));
     open.onclick = () => {
-      details("runs-menu").open = false;
+      closeMenu(details("runs-menu"));
       send("open-run", { id: run.id });
     };
     const remove = node("button", "×", "run-delete");
@@ -542,6 +614,10 @@ function history(saved?: PanelHistory): void {
 }
 
 const menus = Array.from(document.querySelectorAll<HTMLDetailsElement>(".menu"));
+function closeMenu(menu: HTMLDetailsElement): void {
+  menu.open = false;
+  menu.querySelector("summary")?.focus();
+}
 for (const menu of menus) menu.addEventListener("toggle", () => {
   if (menu.open) for (const other of menus) if (menu !== other) other.open = false;
 });
@@ -549,35 +625,70 @@ document.addEventListener("pointerdown", event => {
   for (const menu of menus) if (menu.open && !menu.contains(event.target as Node)) menu.open = false;
 });
 document.addEventListener("keydown", event => {
-  if (event.key !== "Escape") return;
-  for (const menu of menus) if (menu.open) {
-    menu.open = false;
-    menu.querySelector("summary")?.focus();
-  }
+  const menu = menus.find(item => item.open);
+  if (event.key !== "Escape" || !menu) return;
+  event.preventDefault();
+  closeMenu(menu);
 });
 
 const actions = { "try-function": "pick-function", "choose-function": "pick-function", "try-demo": "demo", guide: "guide",
   "clear-runs": "clear-runs", record: "toggle-live", terminal: "terminal", "server-command": "server-command",
   "edit-input": "edit-input", export: "export", "copy-diagram": "copy-diagram" };
-for (const [id, message] of Object.entries(actions)) button(id).onclick = () => send(message);
-element<HTMLFormElement>("input-form").onsubmit = submit;
-edit("input-json").onkeydown = event => {
-  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+for (const [id, message] of Object.entries(actions)) button(id).onclick = () => {
+  const menu = button(id).closest<HTMLDetailsElement>(".menu");
+  if (menu && id !== "record") closeMenu(menu);
+  send(message);
+};
+const inputForm = element<HTMLFormElement>("input-form");
+inputForm.onsubmit = submit;
+inputForm.onkeydown = event => {
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && event.target instanceof HTMLTextAreaElement) {
     event.preventDefault();
-    element<HTMLFormElement>("input-form").requestSubmit();
+    inputForm.requestSubmit(button("play"));
+  }
+};
+edit("input-json").oninput = () => {
+  if (edit("input-json").getAttribute("aria-invalid") === "true") {
+    edit("input-json").removeAttribute("aria-invalid");
+    visibleText("form-error");
   }
 };
 select("argument").onchange = inputHint;
 button("use-example").onclick = fillExample;
 edit("sample-returns").oninput = updateExtraCount;
 edit("set-values").oninput = updateExtraCount;
-button("copy-value").onclick = () => send("copy-value", { text: valueText });
+button("copy-value").onclick = () => send("copy-value", { text: valueText, request: ++copyRequest });
 check("scope").onchange = () => send("scope", { value: check("scope").checked });
 check("all-lines").onchange = () => computeSequence();
-button("back").onclick = () => choose(sequence[sequence.indexOf(current!) - 1], true);
-button("next").onclick = () => { if (current !== undefined) choose(sequence[sequence.indexOf(current) + 1], true); };
-button("final").onclick = () => choose(outputStep, true);
-button("show-more-steps").onclick = () => { pathLimit += pageSize; drawPath(); };
+button("back").onclick = () => choose(sequence[sequence.indexOf(current!) - 1]);
+button("next").onclick = () => { if (current !== undefined) choose(sequence[sequence.indexOf(current) + 1]); };
+button("final").onclick = () => choose(outputStep);
+button("show-more-steps").onclick = () => {
+  const firstNew = sequence[pathLimit];
+  pathLimit += pageSize;
+  drawPath();
+  const row = lastPath.get(firstNew);
+  if (row) {
+    makeStepTabStop(row);
+    row.focus();
+  }
+};
+element("steps").onkeydown = event => {
+  const items = [...lastPath.values()];
+  const from = items.indexOf(event.target as HTMLButtonElement);
+  if (from < 0) return;
+  const to = event.key === "ArrowDown" ? Math.min(from + 1, items.length - 1)
+    : event.key === "ArrowUp" ? Math.max(from - 1, 0)
+    : event.key === "Home" ? 0
+    : event.key === "End" ? items.length - 1 : undefined;
+  if (to === undefined) return;
+  event.preventDefault();
+  makeStepTabStop(items[to]);
+  items[to].focus();
+};
+details("step-list").open = splitLayout.matches;
+details("step-list").addEventListener("toggle", scrollPath);
+splitLayout.addEventListener("change", () => { details("step-list").open = splitLayout.matches; });
 let replacement: string | undefined;
 button("supply-return").onclick = () => {
   replacement = replay?.issue?.call;
@@ -598,9 +709,17 @@ window.addEventListener("message", ({ data }) => {
     visibleText("form-error", data.message);
     return;
   }
+  if (data?.type === "value-copied") {
+    if (data.request !== copyRequest) return;
+    const copy = button("copy-value");
+    copy.textContent = "Copied";
+    window.setTimeout(() => { if (copyRequest === data.request) copy.textContent = copy.dataset.label ?? "Copy JSON"; }, 1400);
+    return;
+  }
   if (data?.type !== "snapshot") return;
   revision = data.revision;
   const oldInput = showingInput;
+  const played = oldInput && busy;
   showingInput = data.inputOpen;
   form = data.form;
   const newRun = replay?.id !== data.replay?.id;
@@ -642,11 +761,18 @@ window.addEventListener("message", ({ data }) => {
     formBusy(false);
     if (newRun) {
       current = undefined;
-      watch = form?.watch ?? "";
+      watch = form?.watch;
       pathLimit = pageSize;
       check("all-lines").checked = false;
+      details("step-list").open = splitLayout.matches;
     }
-    if (replay) drawRun(data.includePackages, data.position);
+    if (replay) {
+      drawRun(data.includePackages, data.position);
+      if (played) {
+        const target = button("next").getAttribute("aria-disabled") === "false" ? button("next") : element("step-title");
+        target.focus({ preventScroll: true });
+      }
+    }
   }
   history(data.saved ?? live);
 });
