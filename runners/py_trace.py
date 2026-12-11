@@ -142,6 +142,7 @@ class Trace:
         self.result = None
         self.request_sample = NO_BODY
         self.steps = None
+        self.record_modules = False
         self.event_order = 0
         self.step_limit = 300
         self.truncated = False
@@ -346,7 +347,7 @@ class Trace:
         state["line"] = None
 
     def record_step(self, state, line, kind, values=None):
-        if self.steps is None or state["frame"].f_code.co_name == "<module>":
+        if self.steps is None or (not self.record_modules and state["frame"].f_code.co_name == "<module>"):
             return None
         if len(self.steps) >= self.step_limit:
             self.truncated = True
@@ -701,7 +702,12 @@ def run_traced(file, roots, timeout_ms, include_libraries, operation, runner_fil
 
 
 def main():
-    return run_traced(*sys.argv[1:], lambda _, file: runpy.run_path(file, run_name="__main__"))
+    def run_file(trace, file):
+        trace.steps = []
+        trace.record_modules = True
+        return runpy.run_path(file, run_name="__main__")
+
+    return run_traced(*sys.argv[1:], run_file)
 
 
 if __name__ == "__main__":

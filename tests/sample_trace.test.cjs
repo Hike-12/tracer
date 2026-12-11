@@ -120,3 +120,13 @@ test("A static method, async call, and generator follow ordinary Python call ord
   assert.equal(invalid.sample.issue.kind, "input");
   assert.match(invalid.sample.issue.message, /line 1/);
 });
+
+test("Use example includes nested input fields and infers common numeric operations", (t) => {
+  const root = projectFiles(t, {
+    "app.py": "def price(order):\n    return order['item']['qty'] * 3\n",
+  });
+  const described = sample(root, "app.py", { action: "describe" });
+  assert.deepEqual(described.target.example, { order: { item: { qty: 1 } } });
+  const result = sample(root, "app.py", { input: JSON.stringify(described.target.example) });
+  assert.equal(result.sample.output, 3);
+});

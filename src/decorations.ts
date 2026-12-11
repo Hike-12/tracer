@@ -1,9 +1,15 @@
 import * as vscode from "vscode";
 import { ghostLimit, summarizeGhost, truncateGhost } from "./ghostText";
-import { FileTrace, normalizedFilePath, summarizeResult, TraceStore } from "./traceStore";
+import { FileTrace, normalizedFilePath, SourceLocation, summarizeResult, TraceStore, ValueTrace } from "./traceStore";
+
+export interface SampleMark extends SourceLocation {
+  values: Record<string, ValueTrace>;
+  error?: string;
+}
 
 export function createDecorations(store: TraceStore, selector: vscode.DocumentSelector) {
   const closedFiles = new Set<string>();
+  let samplePreview: { run: string; key: string; trace: FileTrace } | undefined;
   const painted = new WeakMap<vscode.TextEditor, { trace: FileTrace; limit: number; version: number }>();
   const ghost = vscode.window.createTextEditorDecorationType({
     after: { color: new vscode.ThemeColor("editorGhostText.foreground"), margin: "0 0 0 1ch" },
@@ -16,13 +22,20 @@ export function createDecorations(store: TraceStore, selector: vscode.DocumentSe
     },
   });
 
+  function traceFor(file: string): FileTrace | undefined {
+    const key = normalizedFilePath(file);
+    if (closedFiles.has(key) || store.isSourceHidden(file)) return undefined;
+    if (!store.isSample) return store.get(file);
+    return samplePreview?.key === key && samplePreview.run === store.run?.id ? samplePreview.trace : undefined;
+  }
+
   function refresh(): void {
     const groups = vscode.window.tabGroups.all.length;
     for (const editor of vscode.window.visibleTextEditors) {
       const values: vscode.DecorationOptions[] = [];
       const errors: vscode.DecorationOptions[] = [];
       const uri = editor.document.uri;
-      const trace = uri.scheme === "file" && !closedFiles.has(normalizedFilePath(uri.fsPath)) && store.get(uri.fsPath);
+      const trace = uri.scheme === "file" && traceFor(uri.fsPath);
       if (trace) {
         const limit = ghostLimit(vscode.workspace.getConfiguration("inlinetrace", uri).get("maxValueLength", 60), groups);
         const previous = painted.get(editor);
@@ -71,7 +84,6 @@ export function createDecorations(store: TraceStore, selector: vscode.DocumentSe
       content.appendMarkdown("\n\n");
     }
     if (line) {
-      content.appendText(`${line.count} execution${line.count === 1 ? "" : "s"} · ${line.elapsedMs.toFixed(3)} ms`);
       if (line.exception) {
         content.appendMarkdown("\n\n");
         content.appendCodeblock(`${line.exception.type}: ${line.exception.message}`, "text");
@@ -80,12 +92,16 @@ export function createDecorations(store: TraceStore, selector: vscode.DocumentSe
         content.appendMarkdown("\n\n");
         content.appendCodeblock(`${name} = ${value.preview}`, "text");
       }
-      if (line.count > 1) {
+      if (!store.isSample && line.count > 1) {
         const samples = [...line.first, ...line.last.filter((sample) => sample.iteration > line.first.length)];
         content.appendMarkdown("\n\n");
         content.appendCodeblock(samples.map((sample) =>
           `#${sample.iteration} ${Object.entries(sample.values).map(([name, value]) => `${name} = ${value.summary}`).join(", ")}`,
         ).join("\n"), "text");
+      }
+      if (!store.isSample && line.elapsedMs > 0) {
+        content.appendMarkdown("\n\n");
+        content.appendText(`${line.count} execution${line.count === 1 ? "" : "s"} · ${line.elapsedMs.toFixed(3)} ms`);
       }
       if (line.db) {
         content.appendMarkdown("\n\n");
@@ -107,14 +123,22 @@ export function createDecorations(store: TraceStore, selector: vscode.DocumentSe
       if (closedFiles.has(normalizedFilePath(file)) || store.isSourceHidden(file)) {
         return undefined;
       }
-      const trace = store.get(file);
+      const trace = traceFor(file);
       return hover(trace, file, position.line + 1);
     },
   });
   return {
     refresh,
     hide(file: string) { closedFiles.add(normalizedFilePath(file)); },
-    reset() { closedFiles.clear(); },
+    reset() { closedFiles.clear(); samplePreview = undefined; },
+    showSampleMark(mark?: SampleMark) {
+      const run = store.run?.id;
+      samplePreview = mark && run ? { run, key: normalizedFilePath(mark.file), trace: {
+        calls: [], lines: { [mark.line]: { count: 1, elapsedMs: 0, first: [], last: [], values: mark.values,
+          exception: mark.error ? { type: "Sample stopped", message: mark.error, line: mark.line } : undefined } },
+      } } : undefined;
+      refresh();
+    },
     disposables: [ghost, error, provider],
   };
 }

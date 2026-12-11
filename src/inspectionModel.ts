@@ -114,10 +114,18 @@ export function createInspection(run: TraceRun, trace: TraceSnapshot, includePac
       return { ...hop, argsSummary, locals: redactedValues(hop.locals), from, to, label, index };
     });
   const actors = [...participants.values()];
+  const callSites = trace.steps?.filter(step => step.kind === "call" && visible(step.file)) ?? [];
+  const stops = callSites.length
+    ? callSites.map(step => `${step.func ?? "Call"} · ${shortPath(step.file, run.roots)}:${step.line}`)
+    : hops.map(hop => `${hop.funcName} · ${shortPath(hop.calleeFile, run.roots)}:${hop.calleeLine}`);
   const mermaid = [
-    "sequenceDiagram",
-    ...actors.map((item) => `    participant ${item.id} as ${diagramLabel(item.label, 72)}`),
-    ...hops.map((hop) => `    ${hop.from}->>${hop.to}: ${diagramLabel(hop.label)}`),
+    "flowchart TD",
+    `    start["${diagramLabel(run.label)}"]`,
+    ...stops.slice(0, 150).flatMap((label, index) => [
+      `    s${index}["${diagramLabel(label)}"]`,
+      `    ${index === 0 ? "start" : "s" + (index - 1)} --> s${index}`,
+    ]),
+    ...(stops.length > 150 ? ['    s149 --> truncated["More calls in the trace"]'] : []),
   ].join("\n");
   const request = trace.result?.kind === "request" ? trace.result : undefined;
   const target = request ? `${request.method} ${request.path}` : run.label;

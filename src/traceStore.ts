@@ -42,6 +42,8 @@ export interface TraceStep extends SourceLocation {
   values?: Record<string, ValueTrace>;
   removed?: string[];
   exception?: string;
+  note?: string;
+  output?: JsonValue;
 }
 
 export interface TraceFailure extends SourceLocation {
@@ -68,6 +70,23 @@ export interface TraceRun {
   roots: string[];
   includeLibraries: boolean;
   recordedAt?: number;
+}
+
+export interface SampleIssue extends SourceLocation {
+  kind: "input" | "unsupported" | "error" | "limit";
+  message: string;
+  call?: string;
+}
+
+export interface SampleTrace {
+  target: SourceLocation;
+  input?: JsonValue;
+  argument?: string;
+  output?: JsonValue;
+  issue?: SampleIssue;
+  stack?: SourceLocation[];
+  sources: Record<string, string>;
+  previewLimited?: boolean;
 }
 
 export interface LineTrace {
@@ -104,6 +123,7 @@ export interface TraceSnapshot {
   steps?: TraceStep[];
   stepsTruncated?: boolean;
   requestSample?: JsonValue;
+  sample?: SampleTrace;
 }
 
 export function summarizeResult(result: TraceResult): string {
@@ -156,6 +176,10 @@ export class TraceStore {
 
   get result(): TraceResult | undefined {
     return this.latestResult;
+  }
+
+  get isSample(): boolean {
+    return !!this.summary.sample;
   }
 
   begin(run: TraceRun): void {

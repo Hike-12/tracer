@@ -1,14 +1,15 @@
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 import { promptRequest, registerCodeLens, RequestPayload, TraceTarget } from "./codelens";
 import { createDecorations } from "./decorations";
 import { exportTraceLogs } from "./exportLogs";
 import { InspectorPanel } from "./inspectorPanel";
-import { LiveRequests, RequestRecord } from "./liveRequests";
+import { LiveRequests, RunRecord } from "./liveRequests";
 import { resolvePython } from "./pythonEnvironment";
 import { RequestSidebar } from "./requestSidebar";
 import { registerShapeCommand } from "./shapeCommand";
+import { SampleCommand, SampleInput } from "./sampleCommand";
 import { runTrace } from "./runnerProcess";
 import { normalizedFilePath, sourceChanged, summarizeResult, TraceStore } from "./traceStore";
 
@@ -18,30 +19,22 @@ export function activate(context: vscode.ExtensionContext): void {
   const store = new TraceStore();
   const decorations = createDecorations(store, selector);
   const status = vscode.window.createStatusBarItem("inlinetrace.status", vscode.StatusBarAlignment.Left, 40);
-  const flowStatus = vscode.window.createStatusBarItem("inlinetrace.flow", vscode.StatusBarAlignment.Left, 39);
-  flowStatus.name = "InlineTrace Flow Inspector";
-  flowStatus.text = "$(graph)";
-  flowStatus.tooltip = "Open InlineTrace Flow Inspector";
-  flowStatus.command = "inlinetrace.openInspector";
-  const exportStatus = vscode.window.createStatusBarItem("inlinetrace.export", vscode.StatusBarAlignment.Left, 38);
-  exportStatus.name = "InlineTrace Export Trace Logs";
-  exportStatus.text = "$(export)";
-  exportStatus.tooltip = "Export Trace Logs";
-  exportStatus.command = "inlinetrace.exportLogs";
   status.name = "InlineTrace";
-  status.command = "inlinetrace.toggle";
+  status.command = "inlinetrace.openInspector";
+  status.tooltip = "Open InlineTrace";
   let enabled = context.workspaceState.get("enabled", true);
   let run: AbortController | undefined;
-  let pinnedRequest: string | undefined;
-  let liveRun: string | undefined;
+  let followRequests = true;
+  let savedRun: string | undefined;
   let requestRevision = 0;
+  let lastPython = vscode.window.activeTextEditor?.document.languageId === "python" ? vscode.window.activeTextEditor : undefined;
   const edited = new Set<string>();
+  const samples = new SampleCommand(context);
   const live = new LiveRequests(context, (record) => {
-    if (pinnedRequest && !live.view.history.some((row) => row.id === pinnedRequest)) pinnedRequest = undefined;
-    if (record && record.run.id === live.view.history[0]?.id && !pinnedRequest && !run) {
-      void showRequest(record);
-    } else if (liveRun && !live.view.history.some((row) => row.id === liveRun)) {
-      liveRun = undefined;
+    if (record && record.run.id === latestRequest() && followRequests && !run) {
+      void showSaved(record);
+    } else if (savedRun && !live.view.history.some((row) => row.id === savedRun)) {
+      savedRun = undefined;
       store.clear();
       decorations.reset();
     }
@@ -49,25 +42,32 @@ export function activate(context: vscode.ExtensionContext): void {
     void vscode.commands.executeCommand("setContext", "inlinetrace.hasHistory", live.view.history.length > 0);
     refresh();
   });
-  const inspector = new InspectorPanel(context.extensionUri, store, live, selectRequest);
+  const inspector = new InspectorPanel(context.extensionUri, store, live, {
+    openRun: selectRun, play: playSample, highlightSample: decorations.showSampleMark,
+  });
   const sidebar = new RequestSidebar(live);
 
-  async function selectRequest(id: string): Promise<boolean> {
+  function latestRequest(): string | undefined {
+    return live.view.history.find(row => !row.kind || row.kind === "request")?.id;
+  }
+
+  async function selectRun(id: string): Promise<boolean> {
     const revision = ++requestRevision;
-    const previous = pinnedRequest;
-    pinnedRequest = id;
+    const previous = followRequests;
+    followRequests = false;
+    samples.cancel();
     const record = await live.read(id);
     if (revision !== requestRevision) return false;
     if (!record) {
-      pinnedRequest = previous;
+      followRequests = previous;
       return false;
     }
-    const shown = await showRequest(record);
-    if (shown && pinnedRequest === id && live.view.history[0]?.id === id) pinnedRequest = undefined;
+    const shown = await showSaved(record);
+    if (shown && record.trace.result?.kind === "request" && latestRequest() === id) followRequests = true;
     return shown;
   }
 
-  async function showRequest(record: RequestRecord): Promise<boolean> {
+  async function showSaved(record: RunRecord): Promise<boolean> {
     const revision = ++requestRevision;
     const recordedAt = record.run.recordedAt;
     const changedFiles = recordedAt === undefined ? [] : (await Promise.all(Object.keys(record.trace.files)
@@ -76,17 +76,66 @@ export function activate(context: vscode.ExtensionContext): void {
     if (revision !== requestRevision || !live.view.history.some((row) => row.id === record.run.id)) return false;
     run?.abort();
     run = undefined;
-    liveRun = record.run.id;
+    savedRun = record.run.id;
+    display(record, changedFiles);
+    refresh();
+    return true;
+  }
+
+  function display(record: RunRecord, changedFiles: string[] = []): void {
     decorations.reset();
     edited.clear();
     store.begin(record.run);
     store.replace(record.trace, edited);
     for (const file of changedFiles) store.hideSource(file);
+    const hashes = new Map(Object.entries(record.trace.sample?.sources ?? {}).map(([file, hash]) =>
+      [normalizedFilePath(file), hash]));
     for (const doc of vscode.workspace.textDocuments) {
-      if (doc.isDirty && doc.uri.scheme === "file") store.hideSource(doc.uri.fsPath);
+      if (!doc.isDirty || doc.uri.scheme !== "file" || !store.get(doc.uri.fsPath)) continue;
+      const expected = hashes.get(normalizedFilePath(doc.uri.fsPath));
+      const current = expected && createHash("sha256").update(doc.getText().replace(/\r\n?/g, "\n")).digest("hex");
+      if (!expected || current !== expected) store.hideSource(doc.uri.fsPath);
     }
-    refresh();
-    return true;
+  }
+
+  function save(record: RunRecord): void {
+    void live.save(record).then(() => {
+      if (store.run?.id === record.run.id) savedRun = record.run.id;
+    }, () => {
+      void vscode.window.showWarningMessage("Couldn't save this run to history. You can still export it.");
+    });
+  }
+
+  async function playSample(id: string, input: SampleInput): Promise<void> {
+    if (!vscode.workspace.isTrusted) return;
+    followRequests = false;
+    const revision = ++requestRevision;
+    const recordedAt = Date.now();
+    try {
+      const result = await samples.play(id, input);
+      if (!result || revision !== requestRevision) return;
+      const { trace, form, roots } = result;
+      const issue = trace.sample?.issue;
+      if (issue?.kind === "input" && !trace.steps?.length) {
+        inspector.sampleError(issue.message, id);
+        return;
+      }
+      run?.abort();
+      run = undefined;
+      const first = trace.steps?.[0];
+      const record = {
+        run: { id: randomUUID().replaceAll("-", ""), file: first?.file ?? form.file, line: first?.line ?? form.line,
+          label: form.name, roots, recordedAt, includeLibraries: false },
+        trace,
+      };
+      savedRun = undefined;
+      display(record);
+      inspector.showSampleRun(record.run.id, !!issue);
+      save(record);
+      refresh();
+    } catch (error) {
+      if (revision === requestRevision) inspector.sampleError(error instanceof Error ? error.message : "Couldn't try this function.", id);
+    }
   }
 
   function supports(document: vscode.TextDocument | undefined): document is vscode.TextDocument {
@@ -96,25 +145,13 @@ export function activate(context: vscode.ExtensionContext): void {
   function refresh(): void {
     const liveState = live.view.state;
     const hasServer = liveState === "on" || liveState === "off";
-    status.text = `InlineTrace: ${hasServer ? liveState === "on" ? "Recording" : "Paused" :
-      enabled ? run ? "Running" : "Ready" : "Off"}`;
-    status.command = hasServer ? "inlinetrace.toggleLive" : "inlinetrace.toggle";
-    status.tooltip = hasServer ? "Toggle live request capture" : enabled ? "Turn InlineTrace off" : "Turn InlineTrace on";
+    status.text = "InlineTrace" + (hasServer ? liveState === "on" ? " · Recording" : " · Paused" :
+      run ? " · Running" : "");
     status.accessibilityInformation = { label: status.text };
-    if (run || hasServer || supports(vscode.window.activeTextEditor?.document)) {
+    if (run || hasServer || supports(vscode.window.activeTextEditor?.document) || live.view.history.length) {
       status.show();
     } else {
       status.hide();
-    }
-    if (store.run || live.view.history.length || vscode.workspace.workspaceFolders?.length) {
-      flowStatus.show();
-    } else {
-      flowStatus.hide();
-    }
-    if (store.run) {
-      exportStatus.show();
-    } else {
-      exportStatus.hide();
     }
     void vscode.commands.executeCommand("setContext", "inlinetrace.hasTraces", !!store.run);
     decorations.refresh();
@@ -125,9 +162,12 @@ export function activate(context: vscode.ExtensionContext): void {
     requestRevision++;
     run?.abort();
     run = undefined;
-    pinnedRequest = liveRun = undefined;
+    samples.cancel();
+    followRequests = true;
+    savedRun = undefined;
     store.clear();
     inspector.clearSample();
+    inspector.showTrace("first", false);
     decorations.reset();
     edited.clear();
     refresh();
@@ -139,7 +179,7 @@ export function activate(context: vscode.ExtensionContext): void {
   ): Promise<void> {
     if (!enabled || !vscode.workspace.isTrusted || !supports(document) || document.isDirty || document.isUntitled) {
       if (manual) {
-        const reason = !enabled ? "Turn on InlineTrace in the status bar to run a file." :
+        const reason = !enabled ? "Turn file tracing on with InlineTrace: Toggle." :
           !vscode.workspace.isTrusted ? "Trust this workspace to run its code." :
           !supports(document) ? "Open a Python, JavaScript, or TypeScript file." : "Save this file, then run it again.";
         void vscode.window.showInformationMessage(reason);
@@ -147,7 +187,9 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
     run?.abort();
-    pinnedRequest = liveRun = undefined;
+    samples.cancel();
+    followRequests = false;
+    savedRun = undefined;
     requestRevision++;
     const current = new AbortController();
     run = current;
@@ -165,9 +207,10 @@ export function activate(context: vscode.ExtensionContext): void {
     const sourceLabel = target?.kind === "request" ? `${request?.method ?? "GET"} ${target.path || target.name}`
       : target?.name ?? path.basename(file);
     store.begin({
-      id: randomUUID(), file, line: target?.line ?? 1, roots: workspaceRoots, includeLibraries,
+      id: randomUUID().replaceAll("-", ""), file, line: target?.line ?? 1, roots: workspaceRoots, includeLibraries,
       label: sourceLabel, recordedAt: Date.now(),
     });
+    if (manual) inspector.showTrace();
     refresh();
     let runnerError: string | undefined;
     try {
@@ -206,7 +249,7 @@ export function activate(context: vscode.ExtensionContext): void {
         if (result.kind === "request") {
           void vscode.window.showInformationMessage(summary, "Inspect Response").then((choice) => {
             if (choice === "Inspect Response" && store.result === result) {
-              inspector.show("response");
+              inspector.showTrace("final");
             }
           });
         } else if (outcome === "error") {
@@ -226,6 +269,8 @@ export function activate(context: vscode.ExtensionContext): void {
     } finally {
       if (run === current) {
         run = undefined;
+        const data = store.inspection();
+        if (manual && data) save(data);
         refresh();
       }
     }
@@ -233,9 +278,8 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     status,
-    flowStatus,
-    exportStatus,
     inspector,
+    samples,
     live,
     sidebar,
     vscode.window.createTreeView("inlinetrace.requests", { treeDataProvider: sidebar }),
@@ -243,6 +287,43 @@ export function activate(context: vscode.ExtensionContext): void {
     { dispose: () => run?.abort() },
     registerCodeLens(context),
     registerShapeCommand(context, inspector, store),
+    vscode.commands.registerCommand("inlinetrace.tryJson", async (uri?: vscode.Uri, line?: number, version?: number) => {
+      try {
+        const form = await samples.select(uri, line, version);
+        if (form) inspector.showInput(form);
+      } catch (error) {
+        if (error instanceof Error && error.message !== "Sample cancelled.") void vscode.window.showInformationMessage(error.message);
+      }
+    }),
+    vscode.commands.registerCommand("inlinetrace.pickFunction", async () => {
+      try {
+        const form = await samples.pick(lastPython);
+        if (form) inspector.showInput(form);
+      } catch (error) {
+        if (error instanceof Error && error.message !== "Sample cancelled.") void vscode.window.showInformationMessage(error.message);
+      }
+    }),
+    vscode.commands.registerCommand("inlinetrace.tryDemo", async () => {
+      const uri = vscode.Uri.joinPath(context.extensionUri, "demo", "shop", "pipeline.py");
+      try {
+        const document = await vscode.workspace.openTextDocument(uri);
+        const line = document.getText().split(/\r?\n/).findIndex(text => text.startsWith("def build_quote("));
+        if (line < 0) throw new Error("Couldn't find the demo function.");
+        await inspector.openDemoSource(document, line);
+        const form = await samples.select(uri, line + 1, undefined, true);
+        if (form) inspector.showInput(form);
+      } catch (error) {
+        if (error instanceof Error && error.message !== "Sample cancelled.") void vscode.window.showInformationMessage(error.message);
+      }
+    }),
+    vscode.commands.registerCommand("inlinetrace.openGuide", async () => {
+      const guide = vscode.Uri.joinPath(context.extensionUri, "docs", "guide.md");
+      try {
+        await vscode.commands.executeCommand("markdown.showPreview", guide);
+      } catch {
+        await vscode.window.showTextDocument(guide);
+      }
+    }),
     vscode.commands.registerCommand("inlinetrace.tracePythonTarget", async (uri?: vscode.Uri, version?: number, target?: TraceTarget) => {
       if (!uri || !target) {
         void vscode.window.showInformationMessage("Click Trace Request above a Python route or Trace Test above a test.");
@@ -268,13 +349,13 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("inlinetrace.toggleLive", () => live.toggle()),
     vscode.commands.registerCommand("inlinetrace.openTracingTerminal", () => live.openTerminal()),
     vscode.commands.registerCommand("inlinetrace.inspectRequest", async (id: unknown) => {
-      if (typeof id === "string" && await selectRequest(id)) inspector.showTrace();
+      if (typeof id === "string" && await selectRun(id)) inspector.showTrace();
     }),
     vscode.commands.registerCommand("inlinetrace.deleteRequest", (item?: vscode.TreeItem) => {
       if (item?.contextValue === "inlinetrace.request" && item.id) return live.remove(item.id);
     }),
     vscode.commands.registerCommand("inlinetrace.clearHistory", async () => {
-      const action = await vscode.window.showWarningMessage("Clear local request history?", { modal: true }, "Clear History");
+      const action = await vscode.window.showWarningMessage("Clear saved runs for this workspace?", { modal: true }, "Clear History");
       if (action === "Clear History") await live.remove();
     }),
     vscode.commands.registerCommand("inlinetrace.changeServerCommand", () => live.changeCommand()),
@@ -295,7 +376,10 @@ export function activate(context: vscode.ExtensionContext): void {
         clear();
       }
     }),
-    vscode.window.onDidChangeActiveTextEditor(refresh),
+    vscode.window.onDidChangeActiveTextEditor(editor => {
+      if (editor?.document.languageId === "python") lastPython = editor;
+      refresh();
+    }),
     vscode.window.onDidChangeVisibleTextEditors(refresh),
     vscode.window.tabGroups.onDidChangeTabGroups(decorations.refresh),
     vscode.window.tabGroups.onDidChangeTabs(({ closed }) => {
@@ -327,7 +411,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (run) {
         edited.add(normalizedFilePath(document.uri.fsPath));
       }
-      if (liveRun) {
+      if (savedRun || store.inspection()?.trace.sample) {
         if (store.hideSource(document.uri.fsPath)) refresh();
         return;
       }

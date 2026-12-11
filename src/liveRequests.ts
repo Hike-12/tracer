@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, open, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import * as vscode from "vscode";
@@ -7,23 +7,39 @@ import { resolvePython } from "./pythonEnvironment";
 import { serverCommand } from "./serverCommand";
 import type { TraceRun, TraceSnapshot } from "./traceStore";
 
-export interface RequestSummary {
+interface SavedRun {
   id: string;
+  durationMs: number;
+  receivedAt: number;
+}
+
+export interface RequestSummary extends SavedRun {
+  kind?: "request";
   method: string;
   path: string;
   status: number;
-  durationMs: number;
-  receivedAt: number;
+}
+
+export type RunSummary = RequestSummary | (SavedRun & { kind: "sample" | "file" | "test"; label: string;
+  outcome: TraceSnapshot["outcome"] });
+
+export function runLabel(row: RunSummary): string {
+  return "label" in row ? row.label : row.method + " " + row.path;
+}
+
+export function runStatus(row: RunSummary): string {
+  if (!("label" in row)) return row.status ? String(row.status) : "No response";
+  return row.outcome === "completed" ? "Done" : row.outcome === "timeout" ? "Timed out" : "Stopped";
 }
 
 export interface LiveRequestView {
   state: "stopped" | "starting" | "on" | "off";
   mode?: "task" | "terminal";
-  history: ReadonlyArray<RequestSummary>;
+  history: ReadonlyArray<RunSummary>;
   error?: string;
 }
 
-export interface RequestRecord {
+export interface RunRecord {
   run: TraceRun;
   trace: TraceSnapshot;
 }
@@ -47,7 +63,7 @@ export class LiveRequests implements vscode.Disposable {
   private readonly folder?: string;
   private readonly listeners: vscode.Disposable;
   private readonly initialized: Promise<void>;
-  private history: RequestSummary[] = [];
+  private history: RunSummary[] = [];
   private session?: Session;
   private busy = false;
   private polling = false;
@@ -57,8 +73,9 @@ export class LiveRequests implements vscode.Disposable {
   private readonly pending = new Set<Session>();
   private queue: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly context: vscode.ExtensionContext, private readonly changed: (record?: RequestRecord) => void) {
-    this.folder = context.storageUri && path.join(context.storageUri.fsPath, "requests");
+  constructor(private readonly context: vscode.ExtensionContext, private readonly changed: (record?: RunRecord) => void) {
+    const storage = context.storageUri ?? context.globalStorageUri;
+    this.folder = storage && path.join(storage.fsPath, "requests");
     this.initialized = this.load();
     this.listeners = vscode.Disposable.from(
       vscode.tasks.onDidEndTaskProcess(({ execution, exitCode }) => {
@@ -84,7 +101,7 @@ export class LiveRequests implements vscode.Disposable {
     return result;
   }
 
-  private filename(row: RequestSummary): string {
+  private filename(row: RunSummary): string {
     return path.join(this.folder!, `${row.receivedAt}-${row.id}.trace`);
   }
 
@@ -99,9 +116,10 @@ export class LiveRequests implements vscode.Disposable {
           const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
           const separator = buffer.subarray(0, bytesRead).indexOf(10);
           if (separator < 0 || separator + 1 === bytesRead) continue;
-          const row = JSON.parse(buffer.toString("utf8", 0, separator)) as RequestSummary;
-          if (`${row.receivedAt}-${row.id}.trace` === name && typeof row.path === "string" && typeof row.method === "string" &&
-              Number.isFinite(row.status) && Number.isFinite(row.durationMs)) this.history.push(row);
+          const row = JSON.parse(buffer.toString("utf8", 0, separator)) as RunSummary;
+          if (`${row.receivedAt}-${row.id}.trace` === name && Number.isFinite(row.durationMs) &&
+              ("label" in row ? typeof row.label === "string" && ["sample", "file", "test"].includes(row.kind) :
+                typeof row.path === "string" && typeof row.method === "string" && Number.isFinite(row.status))) this.history.push(row);
         } catch {
           // Skip incomplete headers after an interrupted session.
         } finally {
@@ -111,7 +129,7 @@ export class LiveRequests implements vscode.Disposable {
       this.changed();
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        this.error = "Local request history could not be loaded.";
+        this.error = "Couldn't load saved runs.";
         this.changed();
       }
     }
@@ -144,43 +162,74 @@ export class LiveRequests implements vscode.Disposable {
         }
         const row: RequestSummary = { id, receivedAt, method: request.method, path: request.path.slice(0, 500),
           status: request.status, durationMs: request.durationMs };
-        const record: RequestRecord = {
+        const record: RunRecord = {
           run: { id, file: request.file, line: request.line, label: `${request.method} ${request.path}`,
             roots: [session.root], includeLibraries: session.includeLibraries, recordedAt: receivedAt },
           trace: snapshot,
         };
-        await mkdir(this.folder!, { recursive: true });
-        await writeFile(this.filename(row), `${JSON.stringify(row)}\n${JSON.stringify(record)}\n`, { mode: 0o600 });
+        await this.persist(row, record);
         transferred = true;
-        this.history.unshift(row);
-        this.history.sort((a, b) => b.receivedAt - a.receivedAt);
         this.changed(record);
       } finally {
         if (transferred) await rm(staged, { force: true });
       }
     }
-    for (const old of this.history.slice(historyLimit)) {
-      await rm(this.filename(old), { force: true });
-      this.history = this.history.filter((row) => row.id !== old.id);
-      this.changed();
-    }
+    await this.trim();
   }
 
-  async read(id: string): Promise<RequestRecord | undefined> {
+  private async persist(row: RunSummary, record: RunRecord): Promise<void> {
+    const file = this.filename(row);
+    const temp = file + ".tmp";
+    await mkdir(this.folder!, { recursive: true });
+    try {
+      await writeFile(temp, `${JSON.stringify(row)}\n${JSON.stringify(record)}\n`, { mode: 0o600 });
+      await rename(temp, file);
+    } finally {
+      await rm(temp, { force: true });
+    }
+    this.history.unshift(row);
+    this.history.sort((a, b) => b.receivedAt - a.receivedAt);
+  }
+
+  private async trim(): Promise<void> {
+    const oldRuns = this.history.slice(historyLimit);
+    for (const old of oldRuns) {
+      await rm(this.filename(old), { force: true });
+      this.history = this.history.filter((row) => row.id !== old.id);
+    }
+    if (oldRuns.length) this.changed();
+  }
+
+  async save(record: RunRecord): Promise<void> {
+    if (!this.folder) return;
+    await this.initialized;
+    return this.enqueue(async () => {
+      const request = record.trace.result?.kind === "request" ? record.trace.result : undefined;
+      const common = { id: record.run.id, receivedAt: Date.now(), durationMs: record.trace.durationMs ?? 0 };
+      const row: RunSummary = request ? { ...common, method: request.method, path: request.path.slice(0, 500), status: request.status }
+        : { ...common, kind: record.trace.sample ? "sample" : record.trace.result?.kind === "test" ? "test" : "file",
+          outcome: record.trace.outcome, label: record.run.label.slice(0, 300) };
+      await this.persist(row, record);
+      this.changed();
+      await this.trim();
+    });
+  }
+
+  async read(id: string): Promise<RunRecord | undefined> {
     await this.initialized;
     return this.enqueue(async () => {
       const row = this.history.find((item) => item.id === id);
       if (!row) return;
       try {
         const data = await readFile(this.filename(row), "utf8");
-        const record = JSON.parse(data.slice(data.indexOf("\n") + 1)) as RequestRecord;
+        const record = JSON.parse(data.slice(data.indexOf("\n") + 1)) as RunRecord;
         if (record?.run?.id !== row.id || !record.trace?.files) throw new SyntaxError("Invalid request record");
         record.run.recordedAt ??= row.receivedAt;
         return record;
       } catch (error) {
         if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         this.history = this.history.filter((item) => item.id !== row.id);
-        this.historyError = "A damaged or missing request was removed from the history list.";
+        this.historyError = "A saved run couldn't be opened and was removed from the list.";
         this.changed();
         return;
       }

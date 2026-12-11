@@ -213,23 +213,48 @@ def starter(node, argument):
             "bool": True, "int": 1, "float": 1.0, "str": "example"}.get(type_name)
 
 
+def starter_fields(node, sample):
+    parents = {child: parent for parent in ast.walk(node) for child in ast.iter_child_nodes(parent)}
+    for access, parent in parents.items():
+        keys = []
+        base = access
+        while isinstance(base, ast.Subscript) and isinstance(base.ctx, ast.Load) and isinstance(base.slice, ast.Constant):
+            if type(base.slice.value) is not str:
+                break
+            keys.insert(0, base.slice.value)
+            base = base.value
+        if not keys or not isinstance(base, ast.Name) or base.id not in sample:
+            continue
+        value = None
+        if isinstance(parent, ast.BinOp):
+            other = parent.right if parent.left is access else parent.left
+            if isinstance(other, ast.Constant):
+                value = {int: 1, float: 1.0, str: "example"}.get(type(other.value))
+        elif isinstance(parent, ast.Call) and access in parent.args:
+            value = {"int": 1, "float": 1.0, "str": "example", "bool": True, "len": []}.get(expression_name(parent.func))
+        elif isinstance(parent, (ast.For, ast.comprehension)) and parent.iter is access:
+            value = []
+        if sample[base.id] is None:
+            sample[base.id] = {}
+        obj = sample[base.id]
+        for key in keys[:-1]:
+            if type(obj) is not dict:
+                break
+            if obj.get(key) is None:
+                obj[key] = {}
+            obj = obj[key]
+        key = keys[-1]
+        if type(obj) is dict and obj.get(key) is None:
+            obj[key] = "***" if SECRET.search(key) else value
+
+
 def describe_target(source, name, node):
     positional = node.args.posonlyargs + node.args.args
     all_args = [*positional, *node.args.kwonlyargs]
     defaults = dict(zip([item.arg for item in positional[len(positional) - len(node.args.defaults):]], node.args.defaults))
     defaults.update((item.arg, value) for item, value in zip(node.args.kwonlyargs, node.args.kw_defaults) if value is not None)
     sample = {arg.arg: starter(defaults.get(arg.arg), arg) for arg in all_args}
-    for access in ast.walk(node):
-        if not isinstance(access, ast.Subscript) or not isinstance(access.ctx, ast.Load) or not (
-            isinstance(access.value, ast.Name) and access.value.id in sample
-            and isinstance(access.slice, ast.Constant) and type(access.slice.value) is str
-        ):
-            continue
-        arg = access.value.id
-        if sample[arg] is None:
-            sample[arg] = {}
-        if type(sample[arg]) is dict:
-            sample[arg].setdefault(access.slice.value, "***" if SECRET.search(access.slice.value) else None)
+    starter_fields(node, sample)
     if node.args.vararg:
         sample[node.args.vararg.arg] = []
     if node.args.kwarg:

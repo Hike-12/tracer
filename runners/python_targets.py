@@ -104,3 +104,21 @@ def discover(source):
                 if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     targets.extend(function_targets(method, statement.name + "." + method.name, statement))
     return sorted(targets, key=lambda item: item["line"])
+
+
+if __name__ == "__main__":
+    import json
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from sample_source import first_line, functions
+
+    source = sys.stdin.read()
+    try:
+        tree = ast.parse(source)
+        definitions = [{"line": first_line(node), "definitionLine": node.lineno}
+                       for _, node in functions(tree.body)]
+    except SyntaxError:
+        definitions = []
+    print(json.dumps({"targets": discover(source), "functions": definitions}))

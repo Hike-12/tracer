@@ -10,7 +10,7 @@ const root = path.resolve(__dirname, "..");
 
 function loadInspector(vscode = {}, home) {
   const source = buildSync({
-    stdin: { contents: 'export * from "./src/exportLogs"; export * from "./src/inspectionModel"; export * from "./src/dataStory"; export * from "./src/ghostText"; export * from "./src/traceStore"; export * from "./src/serverCommand"; export * from "./src/liveRequests"; export * from "./src/inspectorPanel";', resolveDir: root },
+    stdin: { contents: 'export * from "./src/exportLogs"; export * from "./src/inspectionModel"; export * from "./src/dataStory"; export * from "./src/ghostText"; export * from "./src/traceStore"; export * from "./src/serverCommand"; export * from "./src/liveRequests"; export * from "./src/inspectorPanel"; export * from "./src/playback";', resolveDir: root },
     write: false, bundle: true, platform: "node", external: ["vscode"],
   }).outputFiles[0].text;
   const module = { exports: {} };
@@ -138,6 +138,37 @@ test("A temporary write failure keeps a request staged and restores it after cap
   assert.equal((await live.read(id)).trace.result.path, "/orders");
 });
 
+test("JSON samples and old requests share saved history across extension restarts", async (t) => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), "inlinetrace-run-history-"));
+  t.after(() => fs.rm(folder, { recursive: true, force: true }));
+  const listener = () => ({ dispose() {} });
+  const { LiveRequests } = loadInspector({
+    Disposable: { from: listener }, window: { onDidCloseTerminal: listener },
+    tasks: { onDidEndTaskProcess: listener, onDidEndTask: listener },
+  });
+  const context = { storageUri: { fsPath: folder } };
+  const start = () => new LiveRequests(context, () => {});
+  const previous = start();
+  const requestId = "a".repeat(32);
+  await previous.save({ run: { ...run, id: requestId }, trace: { ...fixture, result: {
+    kind: "request", file: app, line: 1, method: "POST", path: "/orders", status: 201,
+    durationMs: 5, queryCount: 0, bodyPreview: '{"id":1}',
+  } } });
+  const id = "b".repeat(32);
+  await previous.save({ run: { ...run, id, label: "make_order" }, trace: { outcome: "completed", files: {},
+    sample: { target: { file: app, line: 8 }, input: { token: "***" }, output: null, sources: {} },
+  } });
+  previous.dispose();
+  const reopened = start();
+  t.after(() => reopened.dispose());
+  assert.equal((await reopened.read(id)).trace.sample.output, null);
+  assert.equal((await reopened.read(requestId)).trace.result.path, "/orders");
+  assert.equal(reopened.view.history.find(row => row.id === id).kind, "sample");
+  await reopened.remove(id);
+  assert.equal(await reopened.read(id), undefined);
+  assert.equal(reopened.view.history.length, 1);
+});
+
 test("Ghost previews fit the configured budget and preserve Unicode in split groups", () => {
   const { ghostLimit, summarizeGhost, truncateGhost } = loadInspector();
   assert.equal(ghostLimit(60, 1), 60);
@@ -146,8 +177,9 @@ test("Ghost previews fit the configured budget and preserve Unicode in split gro
   const line = { count: 10, elapsedMs: 3, values: { total: { summary: "a".repeat(100) } } };
   const preview = summarizeGhost(line, 40);
   assert(preview.length <= 40);
-  assert.match(preview, /^\[x10\] total = /);
-  assert.match(preview, /… · 3\.00 ms$/);
+  assert.match(preview, /^total = .*…$/);
+  const payload = { summary: "dict(2)", preview: '{\n  "sku": "ABC",\n  "quantity": 3\n}' };
+  assert.equal(summarizeGhost({ count: 55, values: { payload } }, 80), 'payload = {"sku": "ABC", "quantity": 3}');
   assert.equal(truncateGhost("a👩‍💻bc", 3), "a👩‍💻…");
 });
 
@@ -161,7 +193,7 @@ test("Inspector deduplicates call copies, filters packages, and maps the real so
   assert.equal(workspace.participants[1].line, 3);
   assert.equal(workspace.hops[0].callerLine, 8);
   assert.equal(workspace.sql[0].hopId, 2);
-  assert.match(workspace.mermaid, /p0->>p1:/);
+  assert.match(workspace.mermaid, /flowchart TD\n.*\n.*\n\s*start --> s0/);
   assert.doesNotMatch(workspace.mermaid, /\n\s*participant injected|<script>|should-not-export/);
 });
 
@@ -230,6 +262,27 @@ test("Editing either end of a call removes its stale jump across later snapshots
   assert(!store.get(repo).calls.some(hop => hop.callerFile === app));
 });
 
+test("Playback preserves source positions, terminal null, and the order of line completions", () => {
+  const { buildPlayback } = loadInspector();
+  const target = { file: repo, line: 6 };
+  const trace = {
+    outcome: "completed", files: {},
+    steps: [
+      { kind: "call", file: app, line: 4, callId: 1, order: 1 },
+      { kind: "line", file: app, line: 8, callId: 1, order: 4, values: { result: { summary: "None", preview: "None" } } },
+      { kind: "call", file: repo, line: 5, callId: 2, order: 2 },
+      { kind: "return", file: repo, line: 6, callId: 2, order: 3, output: null },
+    ],
+    sample: { target, input: { qty: 2 }, output: null, sources: {} },
+  };
+  const playback = buildPlayback(run, trace, false);
+  assert.equal(playback.kind, "sample");
+  assert.equal(playback.output, null);
+  assert.deepEqual(playback.steps.map(step => step.line), [4, 5, 6, 8]);
+  assert.equal(playback.steps[2].output, null);
+  assert.deepEqual(playback.end, target);
+});
+
 test("A sample survives a history refresh and clears when a file on its path changes", () => {
   const messages = [];
   let receive;
@@ -240,18 +293,19 @@ test("A sample survives a history refresh and clears when a file on its path cha
   const { InspectorPanel, TraceStore } = loadInspector({
     window: { createWebviewPanel: () => panel }, ViewColumn: { Beside: 2 }, Uri: { joinPath: path.join },
   });
-  const inspector = new InspectorPanel(root, new TraceStore(), { view: { history: [] } }, async () => false);
+  const inspector = new InspectorPanel(root, new TraceStore(), { view: { history: [] } }, {});
   const story = { entry: { file: app, line: 1 }, target: { file: repo, line: 4 }, steps: [], notes: [] };
   inspector.showDataStory(story);
   receive({ type: "ready" });
-  assert.equal(messages.at(-1).lineStory, story);
+  assert.equal(messages.at(-1).replay.kind, "example");
+  assert.equal(messages.at(-1).replay.end, story.target);
   inspector.refresh();
   assert.equal(messages.at(-1).type, "history");
   inspector.clearSample(packageFile);
   assert.equal(messages.length, 2);
   inspector.clearSample(app);
   assert.equal(messages.at(-2).type, "snapshot");
-  assert.equal(messages.at(-2).lineStory, undefined);
+  assert.equal(messages.at(-2).replay, undefined);
   assert.equal(messages.at(-1).type, "notice");
 });
 
@@ -259,7 +313,7 @@ test("Markdown includes scoped flow, SQL, line details, and source-mapped crash 
   const { formatTraceLog } = loadInspector();
   const markdown = formatTraceLog(run, fixture, false);
   assert.match(markdown, /POST \/orders/);
-  assert.match(markdown, /sequenceDiagram/);
+  assert.match(markdown, /flowchart TD/);
   assert.match(markdown, /SELECT \?/);
   assert.match(markdown, /Line 8/);
   assert.match(markdown, /KeyError: order/);

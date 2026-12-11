@@ -1,4 +1,5 @@
 import type { LineTrace } from "./traceStore";
+import { shortValue } from "./traceValues";
 
 const defaultLimit = 60;
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -26,17 +27,7 @@ export function truncateGhost(value: string, limit: number): string {
 }
 
 export function summarizeGhost(line: LineTrace, limit: number): string {
-  const values = Object.entries(line.values).map(([name, value]) => `${name} = ${value.summary}`).join(", ");
-  const count = line.count > 1 ? `[x${line.count}]` : "";
-  const timing = line.db ? `${line.db.count} SQL · ${line.db.elapsedMs.toFixed(2)} ms`
-    : line.elapsedMs >= 0.05 ? `${line.elapsedMs.toFixed(2)} ms` : "";
-  const label = [count, values].filter(Boolean).join(" ");
-  const suffix = label && timing ? ` · ${timing}` : timing;
-  if (!label) {
-    return truncateGhost(suffix, limit);
-  }
-  // Keep timings only when there is room to show a useful part of the value.
-  return suffix && limit - suffix.length >= 16
-    ? truncateGhost(label, limit - suffix.length) + suffix
-    : truncateGhost(label, limit);
+  const label = Object.entries(line.values).slice(0, 3).map(([name, value]) =>
+    name + " = " + shortValue(value)).join("  ");
+  return truncateGhost(label, limit);
 }

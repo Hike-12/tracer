@@ -1,18 +1,43 @@
 {
   "name": "inlinetrace",
   "displayName": "InlineTrace",
-  "description": "See Python, JavaScript, and TypeScript runtime values beside your code.",
-  "version": "0.4.1",
+  "description": "Give a Python function sample JSON and see what changes, one line at a time. Also traces local requests and code runs.",
+  "version": "0.5.0",
   "publisher": "Aliqyaan",
   "license": "MIT",
   "icon": "media/icon.png",
-  "engines": { "vscode": "^1.100.0" },
-  "categories": ["Debuggers", "Other"],
-  "keywords": ["runtime trace", "debugging", "python", "javascript", "typescript", "pytest", "fastapi", "flask", "django", "mermaid"],
-  "repository": { "type": "git", "url": "https://github.com/Hike-12/tracer.git" },
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": [
+    "Debuggers",
+    "Other"
+  ],
+  "keywords": [
+    "runtime trace",
+    "debugging",
+    "python",
+    "javascript",
+    "typescript",
+    "pytest",
+    "fastapi",
+    "flask",
+    "django",
+    "mermaid"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Hike-12/tracer.git"
+  },
   "main": "./dist/extension.cjs",
-  "extensionKind": ["workspace"],
-  "capabilities": { "untrustedWorkspaces": { "supported": false } },
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
   "activationEvents": [
     "onLanguage:python",
     "onLanguage:javascript",
@@ -24,49 +49,179 @@
   ],
   "contributes": {
     "viewsContainers": {
-      "activitybar": [{ "id": "inlinetrace", "title": "InlineTrace", "icon": "media/activity.svg" }]
+      "activitybar": [
+        {
+          "id": "inlinetrace",
+          "title": "InlineTrace",
+          "icon": "media/activity.svg"
+        }
+      ]
     },
     "views": {
-      "inlinetrace": [{ "id": "inlinetrace.requests", "name": "Requests" }]
+      "inlinetrace": [
+        {
+          "id": "inlinetrace.requests",
+          "name": "Runs",
+          "icon": "media/activity.svg"
+        }
+      ]
     },
+    "viewsWelcome": [
+      {
+        "view": "inlinetrace.requests",
+      "contents": "Click Try with JSON above a Python function.\n[Try the demo](command:inlinetrace.tryDemo)\nRead the [guide](command:inlinetrace.openGuide) for examples."
+      }
+    ],
     "taskDefinitions": [
       {
         "type": "inlinetrace",
-        "required": ["session"],
-        "properties": { "session": { "type": "string", "description": "InlineTrace server session ID." } }
+        "required": [
+          "session"
+        ],
+        "properties": {
+          "session": {
+            "type": "string",
+            "description": "InlineTrace server session ID."
+          }
+        }
       }
     ],
     "commands": [
-      { "command": "inlinetrace.runFile", "title": "InlineTrace: Run Active File" },
-      { "command": "inlinetrace.openInspector", "title": "InlineTrace: Open Flow Inspector", "icon": "$(graph)" },
-      { "command": "inlinetrace.showDataShape", "title": "InlineTrace: Show Data Shape Here" },
-      { "command": "inlinetrace.toggleLive", "title": "InlineTrace: Toggle Live Request Capture" },
-      { "command": "inlinetrace.changeServerCommand", "title": "InlineTrace: Change Server Command" },
-      { "command": "inlinetrace.openTracingTerminal", "title": "InlineTrace: Open Tracing Terminal" },
-      { "command": "inlinetrace.inspectRequest", "title": "InlineTrace: Inspect Request" },
-      { "command": "inlinetrace.deleteRequest", "title": "Delete Request", "icon": "$(trash)" },
-      { "command": "inlinetrace.clearHistory", "title": "InlineTrace: Clear Request History" },
-      { "command": "inlinetrace.exportLogs", "title": "InlineTrace: Export Trace Logs" },
-      { "command": "inlinetrace.clear", "title": "InlineTrace: Clear Traces" },
-      { "command": "inlinetrace.tracePythonTarget", "title": "InlineTrace: Trace Python Route or Test" },
-      { "command": "inlinetrace.toggle", "title": "InlineTrace: Toggle" }
+      {
+        "command": "inlinetrace.runFile",
+        "title": "InlineTrace: Run Active File"
+      },
+      {
+        "command": "inlinetrace.openInspector",
+        "title": "InlineTrace: Open",
+        "icon": "$(open-preview)"
+      },
+      {
+        "command": "inlinetrace.tryJson",
+        "title": "InlineTrace: Try with JSON"
+      },
+      {
+        "command": "inlinetrace.pickFunction",
+        "title": "InlineTrace: Pick a Function"
+      },
+      {
+        "command": "inlinetrace.tryDemo",
+        "title": "InlineTrace: Try the Demo"
+      },
+      {
+        "command": "inlinetrace.openGuide",
+        "title": "InlineTrace: Open Guide"
+      },
+      {
+        "command": "inlinetrace.showDataShape",
+        "title": "InlineTrace: Show Data Shape Here"
+      },
+      {
+        "command": "inlinetrace.toggleLive",
+        "title": "InlineTrace: Start, Pause, or Resume Requests"
+      },
+      {
+        "command": "inlinetrace.changeServerCommand",
+        "title": "InlineTrace: Change Server Command"
+      },
+      {
+        "command": "inlinetrace.openTracingTerminal",
+        "title": "InlineTrace: Open Tracing Terminal"
+      },
+      {
+        "command": "inlinetrace.inspectRequest",
+        "title": "InlineTrace: Open Run"
+      },
+      {
+        "command": "inlinetrace.deleteRequest",
+        "title": "Delete Run",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "inlinetrace.clearHistory",
+        "title": "InlineTrace: Clear History"
+      },
+      {
+        "command": "inlinetrace.exportLogs",
+        "title": "InlineTrace: Export Trace Logs"
+      },
+      {
+        "command": "inlinetrace.clear",
+        "title": "InlineTrace: Clear Traces"
+      },
+      {
+        "command": "inlinetrace.tracePythonTarget",
+        "title": "InlineTrace: Trace Python Route or Test"
+      },
+      {
+        "command": "inlinetrace.toggle",
+        "title": "InlineTrace: Toggle"
+      }
     ],
     "menus": {
       "editor/context": [
-        { "command": "inlinetrace.showDataShape", "when": "editorLangId == python && resourceScheme == file", "group": "navigation@80" }
+        {
+          "command": "inlinetrace.tryJson",
+          "when": "editorLangId == python && resourceScheme == file",
+          "group": "navigation@80"
+        },
+        {
+          "command": "inlinetrace.showDataShape",
+          "when": "editorLangId == python && resourceScheme == file",
+          "group": "1_modification@80"
+        }
       ],
       "commandPalette": [
-        { "command": "inlinetrace.tracePythonTarget", "when": "false" },
-        { "command": "inlinetrace.inspectRequest", "when": "false" },
-        { "command": "inlinetrace.deleteRequest", "when": "false" }
+        {
+          "command": "inlinetrace.tracePythonTarget",
+          "when": "false"
+        },
+        {
+          "command": "inlinetrace.inspectRequest",
+          "when": "false"
+        },
+        {
+          "command": "inlinetrace.pickFunction",
+          "when": "false"
+        },
+        {
+          "command": "inlinetrace.deleteRequest",
+          "when": "false"
+        }
       ],
       "view/title": [
-        { "command": "inlinetrace.openInspector", "when": "view == inlinetrace.requests", "group": "navigation" },
-        { "command": "inlinetrace.changeServerCommand", "when": "view == inlinetrace.requests" },
-        { "command": "inlinetrace.clearHistory", "when": "view == inlinetrace.requests && inlinetrace.hasHistory" }
+        {
+          "command": "inlinetrace.openInspector",
+          "when": "view == inlinetrace.requests",
+          "group": "navigation"
+        },
+        {
+          "command": "inlinetrace.tryDemo",
+          "when": "view == inlinetrace.requests"
+        },
+        {
+          "command": "inlinetrace.openGuide",
+          "when": "view == inlinetrace.requests"
+        },
+        {
+          "command": "inlinetrace.toggleLive",
+          "when": "view == inlinetrace.requests"
+        },
+        {
+          "command": "inlinetrace.changeServerCommand",
+          "when": "view == inlinetrace.requests"
+        },
+        {
+          "command": "inlinetrace.clearHistory",
+          "when": "view == inlinetrace.requests && inlinetrace.hasHistory"
+        }
       ],
       "view/item/context": [
-        { "command": "inlinetrace.deleteRequest", "when": "view == inlinetrace.requests && viewItem == inlinetrace.request", "group": "inline" }
+        {
+          "command": "inlinetrace.deleteRequest",
+          "when": "view == inlinetrace.requests && viewItem == inlinetrace.request",
+          "group": "inline"
+        }
       ]
     },
     "keybindings": [
@@ -76,7 +231,11 @@
         "mac": "cmd+alt+t",
         "when": "editorTextFocus && (editorLangId == python || editorLangId == javascript || editorLangId == typescript)"
       },
-      { "command": "inlinetrace.clear", "key": "escape", "when": "editorTextFocus && inlinetrace.hasTraces && !suggestWidgetVisible && !editorHoverVisible && !inSnippetMode" }
+      {
+        "command": "inlinetrace.clear",
+        "key": "escape",
+        "when": "editorTextFocus && inlinetrace.hasTraces && !suggestWidgetVisible && !editorHoverVisible && !inSnippetMode"
+      }
     ],
     "configuration": {
       "title": "InlineTrace",
@@ -107,7 +266,7 @@
           "type": "boolean",
           "scope": "resource",
           "default": false,
-          "description": "Capture Python standard library and installed Python or Node package code for the Flow Inspector."
+          "description": "Include library and package code when recording scripts, requests and tests."
         },
         "inlinetrace.pythonApp": {
           "type": "string",
@@ -139,7 +298,7 @@
   },
   "scripts": {
     "build": "tsc --noEmit && node esbuild.js",
-    "test": "npm run build && node --test tests/runners.test.cjs tests/inspector.test.cjs tests/shape_trace.test.cjs",
+    "test": "npm run build && node --test tests/runners.test.cjs tests/inspector.test.cjs tests/shape_trace.test.cjs tests/sample_trace.test.cjs",
     "test:api": "npm run build && node --test test/api.test.cjs test/live.test.cjs",
     "vscode:prepublish": "npm run build"
   },
@@ -147,7 +306,6 @@
     "@types/node": "^22.15.0",
     "@types/vscode": "1.100.0",
     "esbuild": "^0.25.0",
-    "mermaid": "12.4.1",
     "typescript": "5.9.3"
   }
 }

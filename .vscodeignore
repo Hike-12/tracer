@@ -5,6 +5,7 @@ PUBLISH.md
 package-lock.json
 node_modules/**
 .npm-cache/**
+media/diagram.js*
 src/**
 webview/**
 runners/*.ts

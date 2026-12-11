@@ -1,5 +1,6 @@
-import type { JsonValue, SourceLocation, TraceRun, TraceSnapshot, TraceStep, ValueTrace } from "./traceStore";
+import type { JsonValue, SourceLocation, TraceRun, TraceSnapshot, TraceStep } from "./traceStore";
 import { normalizedFilePath } from "./traceStore";
+import { decoded, readPreview } from "./traceValues";
 
 export interface StoryChange {
   kind: "added" | "changed" | "removed";
@@ -18,27 +19,6 @@ export interface DataStory {
   steps: StoryStep[];
   target: SourceLocation & { variable?: string; sample?: JsonValue; observed?: JsonValue };
   notes: string[];
-}
-
-const secretName = /KEY|SECRET|TOKEN|PASSWORD|AUTH|COOKIE/i;
-
-function preview(value: ValueTrace): JsonValue {
-  try {
-    // JSON numbers beyond the editor's integer precision keep their original digits.
-    return JSON.parse(value.preview, (_key: string, item: unknown, context?: { source?: string }) =>
-      typeof item === "number" && !Number.isSafeInteger(item) && context?.source && /^-?\d+$/.test(context.source)
-        ? context.source : item) as JsonValue;
-  } catch {
-    if (value.preview === "None") return null;
-    if (value.preview === "True") return true;
-    if (value.preview === "False") return false;
-    return value.preview;
-  }
-}
-
-function decoded(values?: Record<string, ValueTrace>): Record<string, JsonValue> {
-  return Object.fromEntries(Object.entries(values ?? {}).map(([key, value]) =>
-    [key, secretName.test(key) ? "***" : preview(value)]));
 }
 
 function namedObject(value: JsonValue): value is Record<string, JsonValue> {
@@ -60,7 +40,7 @@ function differences(before: JsonValue, after: JsonValue, location: string): Sto
 }
 
 // A line starts before its nested calls, but its assignments become visible after they return.
-function completedSteps(steps: TraceStep[]): TraceStep[] {
+export function completedSteps(steps: TraceStep[]): TraceStep[] {
   return steps.some((step) => step.order !== undefined)
     ? steps.filter((step) => step.order !== undefined).sort((a, b) => a.order! - b.order!)
     : steps;
@@ -137,7 +117,7 @@ export function runtimeStory(run: TraceRun, trace: TraceSnapshot, steps: TraceSt
   if (response) {
     location = response;
     final = response.bodyPreview ? response.contentType && !response.contentType.toLowerCase().includes("json")
-      ? response.bodyPreview : preview({ preview: response.bodyPreview, summary: "" }) : undefined;
+      ? response.bodyPreview : readPreview({ preview: response.bodyPreview, summary: "" }) : undefined;
   } else if (trace.failure) {
     location = trace.failure;
     final = trace.failure.locals && decoded(trace.failure.locals);

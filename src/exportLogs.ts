@@ -45,7 +45,7 @@ export function formatTraceLog(run: TraceRun, trace: TraceSnapshot, includePacka
   const response = trace.result?.kind === "request" && trace.result.bodyPreview;
   const timeline = model.steps?.map((step) => [
     `${step.kind} ${shortPath(step.file, run.roots)}:${step.line} ${step.func || ""}`.trimEnd(),
-    formatValues(step.values), step.exception,
+    step.note, formatValues(step.values), step.output !== undefined && `Return: ${JSON.stringify(step.output)}`, step.exception,
   ].filter(Boolean).join("\n")).join("\n\n");
   return [
     "# InlineTrace log",
@@ -55,10 +55,13 @@ export function formatTraceLog(run: TraceRun, trace: TraceSnapshot, includePacka
       `Database: ${model.queryCount} queries · ${model.queryDurationMs.toFixed(3)} ms`,
       trace.error && `Runner error: ${trace.error}`].filter(Boolean).join("\n")),
     ...(response ? ["## Response preview", fence(response)] : []),
-    "## Call sequence",
-    model.hops.length ? fence(model.mermaid, "mermaid") : "No cross-file calls captured.",
-    ...(model.steps ? ["## Request timeline", ...(timeline ? [fence(timeline)] : ["No events captured."]),
-      ...(model.stepsTruncated ? ["This request exceeded the timeline capture limit."] : [])] : []),
+    ...(trace.sample?.input !== undefined ? ["## Sample input", fence(JSON.stringify(trace.sample.input, null, 2), "json")] : []),
+    ...(trace.sample?.output !== undefined ? ["## Sample result", fence(JSON.stringify(trace.sample.output, null, 2), "json")] : []),
+    ...(trace.sample?.issue ? ["## Sample stopped", fence(`${trace.sample.issue.file}:${trace.sample.issue.line} · ${trace.sample.issue.message}`)] : []),
+    "## Calls in order",
+    fence(model.mermaid, "mermaid"),
+    ...(model.steps ? ["## Steps", ...(timeline ? [fence(timeline)] : ["No steps recorded."]),
+      ...(model.stepsTruncated ? ["Only the first part of this run has individual steps."] : [])] : []),
     "## SQL queries",
     queryList.length ? fence(queryList.join("\n\n"), "text") : "No SQL statement records captured.",
     "## Line-by-line trace",

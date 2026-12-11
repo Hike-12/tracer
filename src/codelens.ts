@@ -33,18 +33,22 @@ const SECRET_NAME = /KEY|SECRET|TOKEN|PASSWORD|AUTH|COOKIE/i;
 const methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "TRACE"];
 
 export function registerCodeLens(context: vscode.ExtensionContext): vscode.Disposable {
-  const cache = new WeakMap<vscode.TextDocument, { version: number; targets: Promise<TraceTarget[]> }>();
+  interface Lenses {
+    targets: TraceTarget[];
+    functions: { line: number; definitionLine: number }[];
+  }
+  const cache = new WeakMap<vscode.TextDocument, { version: number; lenses: Promise<Lenses> }>();
 
-  async function parse(document: vscode.TextDocument): Promise<TraceTarget[]> {
+  async function parse(document: vscode.TextDocument): Promise<Lenses> {
     const source = document.getText();
     if (source.length > 1_000_000) {
-      return [];
+      return { targets: [], functions: [] };
     }
     const root = vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath ?? path.dirname(document.uri.fsPath);
     const python = await resolvePython(document.uri, root);
     return new Promise((resolve, reject) => {
       const child = execFile(python.executable, [
-        ...(python.args ?? []), "-B", context.asAbsolutePath("runners/api_trace.py"), "--discover",
+        ...(python.args ?? []), "-I", "-S", "-B", "-X", "utf8", context.asAbsolutePath("runners/python_targets.py"),
       ], {
         cwd: root, encoding: "utf8", timeout: 4000, maxBuffer: 1024 * 1024,
         env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1" },
@@ -54,7 +58,7 @@ export function registerCodeLens(context: vscode.ExtensionContext): vscode.Dispo
           return;
         }
         try {
-          resolve(JSON.parse(stdout) as TraceTarget[]);
+          resolve(JSON.parse(stdout) as Lenses);
         } catch (error) {
           reject(error);
         }
@@ -72,27 +76,29 @@ export function registerCodeLens(context: vscode.ExtensionContext): vscode.Dispo
       const version = document.version;
       let entry = cache.get(document);
       if (entry?.version !== version) {
-        entry = { version, targets: parse(document) };
+        entry = { version, lenses: parse(document) };
         cache.set(document, entry);
       }
       try {
-        const targets = await entry.targets;
+        const { targets, functions } = await entry.lenses;
         if (token.isCancellationRequested || document.version !== version) {
           return [];
         }
-        return targets.filter((target) => target.line > 0 && target.line <= document.lineCount).flatMap((target) => {
+        const lenses = functions.filter((definition) => definition.line > 0 && definition.line <= document.lineCount)
+          .map((definition) => new vscode.CodeLens(document.lineAt(definition.line - 1).range, {
+            title: "Try with JSON",
+            command: "inlinetrace.tryJson",
+            arguments: [document.uri, definition.definitionLine, version],
+          }));
+        for (const target of targets.filter((target) => target.line > 0 && target.line <= document.lineCount)) {
           const range = document.lineAt(target.line - 1).range;
-          const run = new vscode.CodeLens(range, {
+          lenses.push(new vscode.CodeLens(range, {
             title: target.kind === "request" ? "Trace Request" : "Trace Test",
             command: "inlinetrace.tracePythonTarget",
             arguments: [document.uri, version, target],
-          });
-          return target.kind === "request" ? [run, new vscode.CodeLens(range, {
-            title: "Show Data Shape",
-            command: "inlinetrace.showDataShape",
-            arguments: [document.uri, target.definitionLine],
-          })] : [run];
-        });
+          }));
+        }
+        return lenses;
       } catch {
         if (cache.get(document) === entry) {
           cache.delete(document);

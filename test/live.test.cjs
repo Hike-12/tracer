@@ -29,8 +29,8 @@ async function until(check, explanation) {
   throw new Error(explanation);
 }
 
-async function launch(t, group, command) {
-  const root = path.join(__dirname, "fixtures", group);
+async function launch(t, group, command, options = {}) {
+  const root = options.root ?? path.join(__dirname, "fixtures", group);
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "inlinetrace-test-"));
   const port = await availablePort();
   const marker = path.join(directory, "capture");
@@ -38,7 +38,7 @@ async function launch(t, group, command) {
   await fs.copyFile(path.join(runners, "live_site.py"), path.join(directory, "sitecustomize.py"));
   const server = spawn(python, ["-B", "-u", ...command(port)], {
     cwd: root,
-    env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1",
+    env: { ...process.env, ...options.env?.(port), PYTHONDONTWRITEBYTECODE: "1",
       PYTHONPATH: [directory, root, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
       INLINETRACE_RUNNERS: runners,
       INLINETRACE_LIVE: JSON.stringify({ directory, roots: [root], includeLibraries: false }) },
@@ -186,4 +186,42 @@ test("Django runserver records the view, service, SQL, and repository", async (t
   order(trace, ["widget", "calculate", "fetch"]);
   assert(trace.sql.some((query) => query.statement === "SELECT %s + %s" && query.driver === "Django"));
   assert.equal(trace.steps.find((step) => step.line === 7 && step.values?.total).values.total.summary, "42");
+});
+
+test("Both Flask demo launchers run under Uvicorn and the JSON sample matches the real quote", async (t) => {
+  const root = path.resolve(__dirname, "../demo");
+  const scenario = JSON.parse(await fs.readFile(path.join(root, "sample.json"), "utf8"));
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), "inlinetrace-demo-test-"));
+  const database = path.join(folder, "quotes.sqlite3");
+  t.after(() => fs.rm(folder, { recursive: true, force: true }));
+  const env = { INLINETRACE_DEMO_DB: database };
+  const sample = spawnSync(python, ["-I", "-S", "-B", path.join(runners, "sample_trace.py")], {
+    cwd: root, encoding: "utf8", env: { ...process.env, ...env }, timeout: 8000,
+    input: JSON.stringify({ file: path.join(root, "shop/pipeline.py"), roots: [root], line: 10,
+      argument: "cart", input: JSON.stringify(scenario.input), returns: JSON.stringify(scenario.returns) }),
+  });
+  assert.ifError(sample.error);
+  assert.equal(sample.status, 0, sample.stderr);
+  const simulated = JSON.parse(sample.stdout);
+  assert.equal(simulated.outcome, "completed");
+  await assert.rejects(fs.stat(database), { code: "ENOENT" });
+
+  // Both entry scripts are exercised through the same environment the tracing terminal supplies.
+  const settings = { root, env: port => ({ ...env, INLINETRACE_DEMO_PORT: String(port) }) };
+  const shop = await launch(t, "shop demo", () => ["start_shop.py"], settings);
+  const staff = await launch(t, "staff demo", () => ["start_staff.py"], settings);
+  const response = await shop.request("/quotes", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(scenario.input) });
+  assert.equal(response.status, 201);
+  assert.deepEqual(await response.json(), simulated.sample.output);
+  assert(await fs.stat(database));
+  const review = await staff.request("/quotes/1");
+  assert.equal(review.status, 200);
+  assert.deepEqual(await review.json(), { id: "Q-1", item_count: 3, total_cents: 6728, currency: "INR" });
+  const [request] = await shop.wait(1);
+  const [staffRequest] = await staff.wait(1);
+  order(request, ["quote", "build_quote", "normalize_cart", "load_catalog", "price_items", "add_totals", "save_quote"]);
+  order(staffRequest, ["review", "review_quote", "load_quote", "staff_summary"]);
+  assert(request.queryCount > 0 && staffRequest.queryCount > 0);
+  assert.deepEqual(request.requestSample, scenario.input);
 });
