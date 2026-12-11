@@ -15,14 +15,14 @@ npx @vscode/vsce@4.1.1 package
 
 To compare capture speed between builds, run `python -B test/bench_live.py` on the same machine. It checks the response and saved trace for each request and reports the median of 25 warm requests.
 
-Confirm the archive includes `extension/media/inspector.js`, `extension/media/diagram.js`, `extension/runners/shape_trace.py`, `extension/cursor/inlinetrace.mdc`, and `extension/cursor/SKILL.md`. To install the package on another laptop, open the folder containing the VSIX and run the install command.
+Confirm the archive includes `extension/media/inspector.js`, `extension/runners/sample_trace.py`, `extension/runners/shape_trace.py`, `extension/demo/sample.json`, `extension/docs/guide.md`, `extension/cursor/inlinetrace.mdc`, and `extension/cursor/SKILL.md`. To install the package on another laptop, open the folder containing the VSIX and run the install command.
 
 ```sh
-code --install-extension inlinetrace-0.4.1.vsix
+code --install-extension inlinetrace-0.5.0.vsix
 code --list-extensions --show-versions
 ```
 
-Look for `aliqyaan.inlinetrace@0.4.1`. You can also run **Extensions: Install from VSIX…** from the Command Palette and select the file. On a managed laptop, use your organization's approved installation process if VS Code blocks the package.
+Look for `aliqyaan.inlinetrace@0.5.0`. You can also run **Extensions: Install from VSIX…** from the Command Palette and select the file. On a managed laptop, use your organization's approved installation process if VS Code blocks the package.
 
 ## Visual Studio Marketplace
 
@@ -35,7 +35,7 @@ Look for `aliqyaan.inlinetrace@0.4.1`. You can also run **Extensions: Install fr
 2. Enter a policy name. Set repository owner to `Hike-12`, repository to `tracer`, and workflow to `publish-marketplace.yml`. Leave **Environment** empty for the workflow in this repo.
 3. In GitHub, open **Actions**, select **Publish to Visual Studio Marketplace**, and choose **Run workflow**. For a private repository, run it within 48 hours of creating the policy.
 
-The manually dispatched workflow takes the version from `package.json`. It runs both test suites, checks the Inspector scripts, shape runner, and Cursor files, and publishes that VSIX using Trusted Publishing. [Microsoft's Trusted Publishing setup](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#publish-with-github-actions-and-trusted-publishing)
+The manually dispatched workflow takes the version from `package.json`. It runs both test suites, checks the Inspector, Python readers, demo, guide, and Cursor files, and publishes that VSIX using Trusted Publishing. [Microsoft's Trusted Publishing setup](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#publish-with-github-actions-and-trusted-publishing)
 
 ### Publish locally with an Azure DevOps PAT
 
@@ -48,7 +48,7 @@ Microsoft's Azure DevOps retirement notice lists **January 27, 2027** as the shu
 
 ```sh
 npx @vscode/vsce login Aliqyaan
-npx @vscode/vsce publish --packagePath inlinetrace-0.4.1.vsix
+npx @vscode/vsce publish --packagePath inlinetrace-0.5.0.vsix
 ```
 
 Check the version in publisher management after the upload. Use the publisher ID from your manifest if you changed it.
@@ -61,7 +61,7 @@ Check the version in publisher management after the upload. Use the publisher ID
 
 ```sh
 npx ovsx create-namespace Aliqyaan
-npx ovsx publish inlinetrace-0.4.1.vsix
+npx ovsx publish inlinetrace-0.5.0.vsix
 ```
 
 Use the same namespace as the `publisher` field. Check the listing on Open VSX. Users can search for **InlineTrace** in Cursor or Windsurf when their extension catalog indexes it, or install the VSIX directly. [Open VSX publishing guide](https://github.com/eclipse-openvsx/openvsx/wiki/Publishing-Extensions)

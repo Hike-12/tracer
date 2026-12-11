@@ -29,7 +29,13 @@ jobs:
       - name: Package and verify extension assets
         run: |
           npx --yes @vscode/vsce@4.1.1 package --out inlinetrace.vsix
-          for entry in extension/media/inspector.js extension/media/diagram.js extension/runners/shape_trace.py extension/cursor/inlinetrace.mdc extension/cursor/SKILL.md; do
+          for entry in \
+            extension/media/inspector.js extension/runners/sample_trace.py \
+            extension/runners/sample_eval.py extension/runners/sample_source.py \
+            extension/runners/shape_trace.py extension/demo/sample.json \
+            extension/docs/guide.md extension/docs/images/input.png \
+            extension/docs/images/step.png extension/docs/images/result.png \
+            extension/cursor/inlinetrace.mdc extension/cursor/SKILL.md; do
             unzip -p inlinetrace.vsix "$entry" > /dev/null
           done
       - run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath inlinetrace.vsix
