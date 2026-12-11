@@ -406,6 +406,9 @@ pre {
 .json-key { color: var(--link); }
 .json-string { color: var(--vscode-debugTokenExpression-string, var(--text)); }
 .json-literal { color: var(--vscode-debugTokenExpression-number, var(--text)); }
+body:is(.vscode-light, .vscode-high-contrast-light) .json-literal {
+  color: color-mix(in srgb, var(--vscode-debugTokenExpression-number, var(--text)) 82%, var(--text));
+}
 #run-notes { margin: 12px 0 0; padding-inline-start: 17px; font-size: 12px; }
 #run-notes:empty { display: none; }
 #technical-content { display: grid; gap: 5px; }

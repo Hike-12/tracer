@@ -2,15 +2,15 @@
 
 ## Start with the demo
 
-Open **InlineTrace** in the VS Code sidebar, then choose **Try the demo**. Click **Play sample** on the prefilled cart. The demo works with the Python interpreter alone.
+Open **InlineTrace** in the VS Code sidebar, then choose **Try the demo**. The cart JSON is already filled in. Choose **Play sample** to follow the values, or **Run to result** to see the returned JSON straight away. The demo works with the Python interpreter alone.
 
 ![The cart JSON ready to play beside the Python function in VS Code](./images/input.png)
 
-**Next step** follows the changes. Click a row in **Steps** to open that line, including in another file. Use the value dropdown to see a single variable or all current values. **All lines** includes lines where no value changed.
+**Next step** and **Back** move through the run. The value picker lets you follow one variable or view all the values at a step. Click a row in **Steps** to open its source line, including in another file. With a keyboard, use the up and down arrows in the list and press Enter to open a step. In a narrow split, expand **Steps** to see the list and turn on **All lines** if you want to include lines where no value changed.
 
 ![A pricing step with the Python source, changed fields, and the JSON value](./images/step.png)
 
-**Final** shows the returned JSON. The demo cart totals **6728 cents**. Choose **Edit JSON**, change the Canvas bag quantity from `2` to `3`, and play again. The result should be **7806 cents**. Open **Runs** to switch between both.
+**Final** jumps to the returned JSON from any step. The demo cart totals **6728 cents**. Choose **Edit JSON**, change the Canvas bag quantity from `2` to `3`, and choose **Run to result**. The result should be **7806 cents**. Use the value picker to see just the `totals`, or open **Runs** to return to the first sample.
 
 ![The final JSON and two saved sample runs](./images/result.png)
 

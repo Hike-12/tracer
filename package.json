@@ -2,7 +2,7 @@
   "name": "inlinetrace",
   "displayName": "InlineTrace",
   "description": "Give a Python function sample JSON and see what changes, one line at a time. Also traces local requests and code runs.",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "publisher": "Aliqyaan",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -69,7 +69,7 @@
     "viewsWelcome": [
       {
         "view": "inlinetrace.requests",
-      "contents": "Click Try with JSON above a Python function.\n[Try the demo](command:inlinetrace.tryDemo)\nRead the [guide](command:inlinetrace.openGuide) for examples."
+        "contents": "Click Try with JSON above a Python function to follow its values.\n[Try the demo](command:inlinetrace.tryDemo)\nRead the [guide](command:inlinetrace.openGuide) to try it on your code."
       }
     ],
     "taskDefinitions": [
