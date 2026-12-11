@@ -41,7 +41,7 @@ export function registerCodeLens(context: vscode.ExtensionContext): vscode.Dispo
 
   async function parse(document: vscode.TextDocument): Promise<Lenses> {
     const source = document.getText();
-    if (source.length > 1_000_000) {
+    if (source.length > 4_000_000) {
       return { targets: [], functions: [] };
     }
     const root = vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath ?? path.dirname(document.uri.fsPath);

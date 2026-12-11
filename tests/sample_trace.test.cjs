@@ -130,3 +130,32 @@ test("Use example includes nested input fields and infers common numeric operati
   const result = sample(root, "app.py", { input: JSON.stringify(described.target.example) });
   assert.equal(result.sample.output, 3);
 });
+
+test("Try with JSON finds a route past line 6000 in a file over 1 MB and follows its helper", t => {
+  const padding = "# " + "documented field ".repeat(12) + "\n";
+  const source = padding.repeat(6000) + [
+    "from helper import total", "@app.post('/quote')", "def quote(data):", "    return total(data['qty'])", "",
+  ].join("\n");
+  const root = projectFiles(t, { "app.py": source, "helper.py": "def total(qty):\n    return {'total': qty * 3}\n" });
+  const lenses = spawnSync(python, ["-I", "-S", "-B", "-X", "utf8", path.join(project, "runners/python_targets.py")], {
+    input: source, encoding: "utf8", timeout: 4000,
+  });
+  assert.ifError(lenses.error);
+  const actions = JSON.parse(lenses.stdout);
+  assert.equal(actions.targets[0].path, "/quote");
+  assert.equal(actions.functions[0].definitionLine, 6003);
+  const trace = sample(root, "app.py", { line: 6004, input: '{"qty":7}', argument: "data" });
+  assert.deepEqual(trace.sample.output, { total: 21 });
+  const hop = trace.files[path.join(root, "helper.py")].calls[0];
+  assert.deepEqual([hop.callerLine, hop.calleeLine], [6004, 1]);
+  assert.deepEqual(fs.readdirSync(root).sort(), ["app.py", "helper.py"]);
+});
+
+test("A function executing 6000 updates records the last change and final JSON", t => {
+  const root = projectFiles(t, { "large.py": "def count(value):\n" + "    value += 1\n".repeat(6000) + "    return {'total': value}\n" });
+  const trace = sample(root, "large.py", { argument: "value", input: "7" });
+  assert.deepEqual(trace.sample.output, { total: 6007 });
+  assert.equal(trace.stepsTruncated, false);
+  assert.equal(trace.files[path.join(root, "large.py")].lines[6001].values.value.preview, "6007");
+  assert.equal(trace.steps.at(-1).line, 6002);
+});

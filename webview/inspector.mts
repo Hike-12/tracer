@@ -266,11 +266,16 @@ function choose(step: number | undefined, follow = false): void {
     step >= 0 ? step : undefined, false);
 }
 
+let lastValues: { frame: number; next: number; raw: Record<string, ValueTrace> } | undefined;
+
 function recordedValues(index: number): { before: Record<string, JsonValue>; values: Record<string, JsonValue> } {
-  const raw: Record<string, ValueTrace> = Object.create(null);
   const steps = replay!.steps;
   const frame = steps[index].callId;
-  for (let previous = 0; previous < index; previous++) {
+  if (!lastValues || lastValues.frame !== frame || lastValues.next > index) {
+    lastValues = { frame, next: 0, raw: Object.create(null) };
+  }
+  const raw = lastValues.raw;
+  for (let previous = lastValues.next; previous < index; previous++) {
     const step = steps[previous];
     if (step.callId !== frame) continue;
     Object.assign(raw, step.values);
@@ -279,6 +284,7 @@ function recordedValues(index: number): { before: Record<string, JsonValue>; val
   const before = decoded(raw);
   Object.assign(raw, steps[index].values);
   for (const name of steps[index].removed ?? []) delete raw[name];
+  lastValues.next = index + 1;
   return { before, values: decoded(raw) };
 }
 
@@ -598,6 +604,7 @@ window.addEventListener("message", ({ data }) => {
   showingInput = data.inputOpen;
   form = data.form;
   const newRun = replay?.id !== data.replay?.id;
+  lastValues = undefined;
   replay = data.replay;
   element("home").hidden = showingInput || !!replay;
   element("input").hidden = !showingInput;

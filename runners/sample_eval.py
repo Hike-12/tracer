@@ -15,7 +15,7 @@ from sample_source import FUNCTION, Reference, StopSample, expression_name, impo
 
 MAX_ITEMS = 1500
 MAX_TEXT = 64_000
-MAX_OPERATIONS = 18_000
+MAX_OPERATIONS = 65_536
 MISSING = object()
 Parameter = inspect.Parameter
 BUILTINS = {function.__name__: function for function in (

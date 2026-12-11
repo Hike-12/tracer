@@ -9,7 +9,7 @@ from pathlib import Path
 
 FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 IGNORED = {".git", ".venv", "venv", "env", "site-packages", "dist-packages", "node_modules", "__pycache__"}
-MAX_SOURCE = 1_000_000
+MAX_SOURCE = 4_000_000
 
 
 class StopSample(Exception):
@@ -122,7 +122,7 @@ class Workspace:
     def read(self, file, name):
         if file in self.sources:
             return self.sources[file]
-        if len(self.sources) >= 128 or self.total_source >= 8_000_000:
+        if len(self.sources) >= 128:
             raise StopSample("This run needs more Python files than the reader can load.")
         text = self.overlays.get(file)
         if text is None:
@@ -133,6 +133,8 @@ class Workspace:
         if len(text) > MAX_SOURCE:
             raise StopSample("This Python file is too large to try with JSON.", kind="input")
         self.total_source += len(text)
+        if self.total_source > 8_000_000:
+            raise StopSample("The Python files used by this sample exceed the combined size limit.")
         source = Source(file, name, text.replace("\r\n", "\n").replace("\r", "\n"))
         self.sources[file] = source
         return source

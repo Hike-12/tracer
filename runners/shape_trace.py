@@ -159,12 +159,12 @@ class Project:
             try:
                 source = overlays.get(str(file))
                 if source is None:
-                    if file.stat().st_size > 600_000:
+                    if file.stat().st_size > 4_000_000:
                         continue
                     with tokenize.open(file) as stream:
                         source = stream.read()
                 total += len(source)
-                if len(source) > 600_000:
+                if len(source) > 4_000_000:
                     continue
                 tree = self.parse(source, file)
             except (OSError, UnicodeError, SyntaxError, LookupError):

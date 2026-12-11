@@ -42,16 +42,23 @@ def discover(source):
         tree = ast.parse(source)
     except SyntaxError:
         return []
+    return discover_tree(tree, source)
+
+
+def discover_tree(tree, source):
     registrations = {}
     django_calls = {"path", "re_path"}
     for node in tree.body:
         if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("django.urls"):
             django_calls.update(alias.asname or alias.name for alias in node.names if alias.name in django_calls)
-    for node in ast.walk(tree):
+    registration_names = django_calls | {"Route", "add_route", "add_api_route"}
+    # Non-ASCII identifiers may normalize to a registration name during parsing.
+    scan_calls = not source.isascii() or any(name in source for name in registration_names)
+    for node in ast.walk(tree) if scan_calls else ():
         if not isinstance(node, ast.Call):
             continue
         kind = name_of(node.func)
-        if kind not in django_calls | {"Route", "add_route", "add_api_route"}:
+        if kind not in registration_names:
             continue
         location = literal(argument(node, 0, "route", "path"))
         endpoint = argument(node, 1, "view", "endpoint")
@@ -120,5 +127,8 @@ if __name__ == "__main__":
         definitions = [{"line": first_line(node), "definitionLine": node.lineno}
                        for _, node in functions(tree.body)]
     except SyntaxError:
+        targets = []
         definitions = []
-    print(json.dumps({"targets": discover(source), "functions": definitions}))
+    else:
+        targets = discover_tree(tree, source)
+    print(json.dumps({"targets": targets, "functions": definitions}))

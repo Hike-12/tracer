@@ -21,7 +21,7 @@ SECRET_NAME = re.compile(r"KEY|SECRET|TOKEN|PASSWORD|AUTH|COOKIE", re.IGNORECASE
 SECRET_TEXT = re.compile(
     r"""(?i)((?:\b[\w-]*(?:key|secret|token|password|auth|cookie)[\w-]*["']?)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)"""
 )
-MAX_LINES = 2000
+MAX_LINES = 8192
 MAX_VALUES = 12
 MAX_CALLS = 300
 NO_BODY = object()
@@ -163,6 +163,7 @@ class Trace:
         lines = self.file(file)["lines"]
         if line not in lines:
             if self.line_count >= MAX_LINES:
+                self.truncated = True
                 return None
             self.line_count += 1
             lines[line] = {"count": 0, "elapsedMs": 0.0, "values": {}, "first": [], "last": []}

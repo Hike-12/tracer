@@ -27,7 +27,7 @@ PARAMETER = re.compile(r"\{(?P<asgi>\w+)(?::(?P<asgi_type>\w+))?\}|<(?:(?P<conve
 
 def read_ast(file):
     try:
-        if file.stat().st_size <= 1_000_000:
+        if file.stat().st_size <= 4_000_000:
             with tokenize.open(file) as source:
                 return ast.parse(source.read(), filename=str(file))
     except (OSError, SyntaxError, UnicodeError):

@@ -192,6 +192,7 @@ export class InspectorPanel implements vscode.Disposable {
   private lastScope?: boolean;
   private revision = 0;
   private jumpRequest = 0;
+  private readonly sourceHashes = new WeakMap<vscode.TextDocument, { version: number; digest: string }>();
   private form?: SampleForm;
   private formRun?: string;
   private inputOpen = false;
@@ -431,7 +432,12 @@ export class InspectorPanel implements vscode.Disposable {
       if (focus) this.notice("This source file couldn't be opened.");
       return;
     }
-    const stale = hash ? createHash("sha256").update(doc.getText().replace(/\r\n?/g, "\n")).digest("hex") !== hash
+    let cached = this.sourceHashes.get(doc);
+    if (hash && cached?.version !== doc.version) {
+      cached = { version: doc.version, digest: createHash("sha256").update(doc.getText().replace(/\r\n?/g, "\n")).digest("hex") };
+      this.sourceHashes.set(doc, cached);
+    }
+    const stale = hash ? cached?.digest !== hash
       : recordedAt !== undefined && (doc.isDirty || this.store.isSourceHidden(location.file) || await sourceChanged(location.file, recordedAt));
     if (pending !== this.jumpRequest || (!editorSource && data?.run.id !== this.store.run?.id)) return;
     if (stale || location.line > doc.lineCount) {

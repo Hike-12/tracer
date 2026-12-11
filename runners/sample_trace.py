@@ -17,7 +17,7 @@ from sample_source import Reference, StopSample, Workspace, expression_name
 
 
 SECRET = re.compile(r"key|secret|token|password|auth|cookie", re.I)
-MAX_STEPS = 1800
+MAX_STEPS = 8192
 MAX_INPUT = 64_000
 MAX_TRACE = 2_000_000
 ABSENT = object()
