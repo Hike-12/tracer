@@ -38,7 +38,7 @@ export function inspectorHtml(script: string, styles: string, source: string, no
     <div class="brand"><img class="brand-mark" alt="" src="${mark}" width="20" height="20">InlineTrace</div>
     <div class="top-actions">
       <details class="menu" id="runs-menu">
-        <summary>Runs</summary>
+        <summary><span>Runs</span> <span id="runs-count" class="count-pill" hidden></span></summary>
         <div class="menu-body" id="runs">
           <p class="muted" id="runs-empty">No runs yet.</p>
           <ul id="run-list" aria-label="Saved runs"></ul>
@@ -54,6 +54,13 @@ export function inspectorHtml(script: string, styles: string, source: string, no
           <button type="button" class="quiet" id="server-command">Change server command</button>
         </div>
       </details>
+      <button type="button" class="quiet theme-toggle" id="theme-toggle" aria-label="Theme: Auto. Switch to Cookie." title="Switch to Cookie">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+        </svg>
+        <span id="theme-label">Auto</span>
+      </button>
       <button type="button" class="quiet" id="guide">Guide</button>
     </div>
   </header>
@@ -102,6 +109,7 @@ export function inspectorHtml(script: string, styles: string, source: string, no
         <div class="actions play-row">
           <button type="submit" id="play" class="primary">Play sample</button>
           <button type="submit" id="play-final" class="secondary">Run to result</button>
+          <span class="shortcut-hint" aria-hidden="true">Ctrl/Cmd + Enter to play</span>
         </div>
         <details class="extras" id="extras">
           <summary>Extra inputs <span id="extra-count" class="muted"></span></summary>

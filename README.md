@@ -4,7 +4,7 @@ Give a Python function some JSON. See what changes at each line, including insid
 
 ## Try it in VS Code
 
-1. Install `inlinetrace-0.5.2.vsix` with **Extensions: Install from VSIX…** in VS Code 1.100 or newer. Use **Python: Select Interpreter** if your project has its own Python environment.
+1. Install `inlinetrace-0.5.3.vsix` with **Extensions: Install from VSIX…** in VS Code 1.100 or newer. Use **Python: Select Interpreter** if your project has its own Python environment.
 2. Click **Try with JSON** above a function, or open **InlineTrace** in the left sidebar and choose **Try the demo**. The demo opens with an input already filled in.
 3. Choose **Play sample** to follow the values with **Next step**, or **Run to result** to see the returned JSON right away. In a run, **Final** jumps to the result and clicking a step opens its line in the editor.
 

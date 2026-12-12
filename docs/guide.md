@@ -4,6 +4,8 @@
 
 Open **InlineTrace** in the VS Code sidebar, then choose **Try the demo**. The cart JSON is already filled in. Choose **Play sample** to follow the values, or **Run to result** to see the returned JSON straight away. The demo works with the Python interpreter alone.
 
+The theme button starts in **Auto**, which follows VS Code. Click it to switch to **Cookie** (dark), **Crème** (light), or back to **Auto**.
+
 ![The cart JSON ready to play beside the Python function in VS Code](./images/input.png)
 
 **Next step** and **Back** move through the run. The value picker lets you follow one variable or view all the values at a step. Click a row in **Steps** to open its source line, including in another file. With a keyboard, use the up and down arrows in the list and press Enter to open a step. In a narrow split, expand **Steps** to see the list and turn on **All lines** if you want to include lines where no value changed.

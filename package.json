@@ -2,7 +2,7 @@
   "name": "inlinetrace",
   "displayName": "InlineTrace",
   "description": "Give a Python function sample JSON and see what changes, one line at a time. Also traces local requests and code runs.",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "publisher": "Aliqyaan",
   "license": "MIT",
   "icon": "media/icon.png",

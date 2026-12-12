@@ -6,7 +6,13 @@ import type { JsonValue, SourceLocation, ValueTrace } from "../src/traceStore.js
 import { decoded } from "../src/traceValues.js";
 import "./inspector.css";
 
-declare function acquireVsCodeApi(): { postMessage(message: Record<string, unknown>): void };
+type ThemeMode = "auto" | "dark" | "light";
+
+declare function acquireVsCodeApi(): {
+  postMessage(message: Record<string, unknown>): void;
+  getState(): { theme?: ThemeMode } | undefined;
+  setState(state: { theme: ThemeMode }): void;
+};
 const vscode = acquireVsCodeApi();
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const button = (id: string) => element<HTMLButtonElement>(id);
@@ -586,6 +592,9 @@ function history(saved?: PanelHistory): void {
   button("server-command").hidden = saved.state !== "stopped";
   element("runs-empty").hidden = !!saved.runs.length;
   button("clear-runs").hidden = !saved.runs.length;
+  const runsCount = element("runs-count");
+  runsCount.textContent = saved.runs.length ? String(saved.runs.length) : "";
+  runsCount.hidden = !saved.runs.length;
   const key = JSON.stringify([replay?.id, saved.runs.map(run => run.id)]);
   if (historyKey === key) return;
   historyKey = key;
@@ -776,4 +785,25 @@ window.addEventListener("message", ({ data }) => {
   }
   history(data.saved ?? live);
 });
+const themeLabels = { auto: "Auto", dark: "Cookie", light: "Crème" };
+const nextTheme = { auto: "dark", dark: "light", light: "auto" } as const;
+let themeMode = vscode.getState()?.theme ?? "auto";
+const themeToggle = button("theme-toggle");
+
+function applyTheme(mode: ThemeMode): void {
+  themeMode = mode;
+  if (mode === "auto") delete document.body.dataset.theme;
+  else document.body.dataset.theme = mode;
+  const label = themeLabels[mode];
+  element("theme-label").textContent = label;
+  themeToggle.title = `Switch to ${themeLabels[nextTheme[mode]]}`;
+  themeToggle.setAttribute("aria-label", `Theme: ${label}. ${themeToggle.title}.`);
+}
+
+applyTheme(themeMode);
+themeToggle.onclick = () => {
+  applyTheme(nextTheme[themeMode]);
+  vscode.setState({ theme: themeMode });
+};
+
 send("ready");
