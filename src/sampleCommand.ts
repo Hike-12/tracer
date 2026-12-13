@@ -41,7 +41,8 @@ export class SampleCommand implements vscode.Disposable {
   private routeWatch?: vscode.Disposable;
   private revision = 0;
 
-  constructor(private readonly context: vscode.ExtensionContext, private readonly reader: SampleReader) {}
+  constructor(private readonly context: vscode.ExtensionContext, private readonly reader: SampleReader,
+    private readonly tracingSignal: () => AbortSignal) {}
 
   private roots(file: vscode.Uri, demo: boolean): string[] {
     if (demo) return [this.context.asAbsolutePath("demo")];
@@ -91,9 +92,11 @@ export class SampleCommand implements vscode.Disposable {
   }
 
   async findRoute(): Promise<SampleForm | undefined> {
+    const activity = this.tracingSignal();
     const folders = vscode.workspace.workspaceFolders?.filter(folder => folder.uri.scheme === "file");
     if (!folders?.length) throw new Error("Open your Flask project folder to find its routes.");
-    const choice = await pickRoute(async signal => {
+    const choice = await pickRoute(async cancelled => {
+      const signal = AbortSignal.any([activity, cancelled]);
       const routes: FlaskRoute[] = [];
       for (const folder of folders) {
         if (signal.aborted) return [];
@@ -101,15 +104,16 @@ export class SampleCommand implements vscode.Disposable {
       }
       return routes.sort((a, b) => a.path.localeCompare(b.path));
     });
-    if (choice) return this.select(vscode.Uri.file(choice.file), choice.line, undefined, choice);
+    if (choice && !activity.aborted) return this.select(vscode.Uri.file(choice.file), choice.line, undefined, choice);
   }
 
   async pick(editor?: vscode.TextEditor): Promise<SampleForm | undefined> {
+    const activity = this.tracingSignal();
     const file = editor?.document.languageId === "python" && editor.document.uri.scheme === "file"
       ? editor.document.uri : (await vscode.window.showOpenDialog({
         title: "Open a Python file", filters: { Python: ["py"] }, canSelectMany: false,
       }))?.[0];
-    if (!file) return;
+    if (!file || activity.aborted) return;
     const root = vscode.workspace.getWorkspaceFolder(file)?.uri.fsPath ?? path.dirname(file.fsPath);
     this.cancel();
     const active = this.active = new AbortController();
@@ -126,9 +130,9 @@ export class SampleCommand implements vscode.Disposable {
     } finally {
       if (this.active === active) this.active = undefined;
     }
-    if (!selected) return;
+    if (!selected || activity.aborted) return;
     if (!editor || editor.document.uri.fsPath !== file.fsPath) await vscode.window.showTextDocument(file);
-    return this.select(file, selected.line, undefined, "function");
+    if (!activity.aborted) return this.select(file, selected.line, undefined, "function");
   }
 
   async select(uri?: vscode.Uri, line?: number, version?: number,

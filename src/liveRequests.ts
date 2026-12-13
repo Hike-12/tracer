@@ -73,8 +73,10 @@ export class LiveRequests implements vscode.Disposable {
   private startingTask?: { id: string; ended: boolean; error?: string };
   private readonly pending = new Set<Session>();
   private queue: Promise<unknown> = Promise.resolve();
+  private captureUpdate = Promise.resolve();
 
-  constructor(private readonly context: vscode.ExtensionContext, private readonly changed: (record?: RunRecord) => void) {
+  constructor(private readonly context: vscode.ExtensionContext, private readonly changed: (record?: RunRecord) => void,
+    private enabled = true) {
     const storage = context.storageUri ?? context.globalStorageUri;
     this.folder = storage && path.join(storage.fsPath, "requests");
     this.initialized = this.load();
@@ -93,7 +95,7 @@ export class LiveRequests implements vscode.Disposable {
 
   get view(): LiveRequestView {
     return { history: this.history, error: this.error ?? this.historyError, mode: this.session?.server.mode, state: !this.session
-      ? this.busy ? "starting" : "stopped" : this.session.enabled ? "on" : "off" };
+      ? this.busy ? "starting" : "stopped" : this.session.enabled && this.enabled ? "on" : "off" };
   }
 
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -271,11 +273,30 @@ export class LiveRequests implements vscode.Disposable {
         await this.start();
         return;
       }
-      const marker = path.join(session.directory, "capture");
-      if (session.enabled) await rm(marker, { force: true });
-      else await writeFile(marker, randomUUID(), { mode: 0o600 });
       session.enabled = !session.enabled;
+      try {
+        await this.updateCapture(session);
+      } catch (error) {
+        session.enabled = !session.enabled;
+        throw error;
+      }
     });
+  }
+
+  async setEnabled(enabled: boolean): Promise<void> {
+    this.enabled = enabled;
+    if (this.session) await this.updateCapture(this.session);
+  }
+
+  private updateCapture(session: Session): Promise<void> {
+    const update = this.captureUpdate.then(async () => {
+      if (this.session !== session) return;
+      const marker = path.join(session.directory, "capture");
+      if (this.enabled && session.enabled) await writeFile(marker, randomUUID(), { mode: 0o600 });
+      else await rm(marker, { force: true });
+    });
+    this.captureUpdate = update.catch(() => undefined);
+    return update;
   }
 
   async openTerminal(): Promise<void> {
@@ -293,11 +314,15 @@ export class LiveRequests implements vscode.Disposable {
       if (!folder) return;
       const session = await this.launch(folder, (env) => ({ mode: "terminal",
         terminal: vscode.window.createTerminal({ name: "InlineTrace", cwd: folder.uri, env }) }));
-      if (session.server.mode === "terminal") session.server.terminal.show();
+      if (session?.server.mode === "terminal") session.server.terminal.show();
     });
   }
 
   private async transition(action: () => Promise<void>): Promise<void> {
+    if (!this.enabled) {
+      void vscode.window.showInformationMessage("Turn InlineTrace on to record requests.");
+      return;
+    }
     if (this.busy) return;
     if (!this.folder || !vscode.workspace.isTrusted) {
       void vscode.window.showInformationMessage("Open a trusted project folder to record local requests.");
@@ -348,29 +373,35 @@ export class LiveRequests implements vscode.Disposable {
   }
 
   private async launch(folder: vscode.WorkspaceFolder,
-    start: (env: Record<string, string>) => Server | Promise<Server>): Promise<Session> {
+    start: (env: Record<string, string>) => Server | Promise<Server>): Promise<Session | undefined> {
     const directory = await mkdtemp(path.join(os.tmpdir(), "inlinetrace-server-"));
+    let session: Session;
     try {
       const includeLibraries = vscode.workspace.getConfiguration("inlinetrace", folder.uri).get("includeLibraries", false);
       const options = { directory, roots: [folder.uri.fsPath], includeLibraries };
       await copyFile(this.context.asAbsolutePath("runners/live_site.py"), path.join(directory, "sitecustomize.py"));
       await writeFile(path.join(directory, "capture"), randomUUID(), { mode: 0o600 });
+      if (!this.enabled) {
+        await rm(directory, { recursive: true, force: true });
+        return;
+      }
       const server = await start({
         PYTHONPATH: [directory, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
         PYTHONDONTWRITEBYTECODE: "1",
         INLINETRACE_RUNNERS: this.context.asAbsolutePath("runners"),
         INLINETRACE_LIVE: JSON.stringify(options),
       });
-      const session: Session = {
+      session = {
         directory, root: folder.uri.fsPath, server, includeLibraries, enabled: true,
         timer: setInterval(() => this.poll(session), 250),
       };
       this.session = session;
-      return session;
     } catch (error) {
       await rm(directory, { recursive: true, force: true });
       throw error;
     }
+    if (!this.enabled) await this.updateCapture(session);
+    return session;
   }
 
   private prompt(value?: string): Thenable<string | undefined> {

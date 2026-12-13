@@ -239,6 +239,21 @@ test("A temporary write failure keeps a request staged and restores it after cap
   await live.read(id);
   await fs.writeFile(history, "a file blocking the history folder");
   await live.openTerminal();
+  const marker = path.join(terminals[0].directory, "capture");
+  const firstCapture = await fs.readFile(marker, "utf8");
+  await live.setEnabled(false);
+  assert.equal(live.view.state, "off");
+  await assert.rejects(fs.stat(marker), { code: "ENOENT" });
+  await live.setEnabled(true);
+  assert.equal(live.view.state, "on");
+  assert.notEqual(await fs.readFile(marker, "utf8"), firstCapture);
+  await live.toggle();
+  await live.setEnabled(false);
+  await live.setEnabled(true);
+  assert.equal(live.view.state, "off");
+  await assert.rejects(fs.stat(marker), { code: "ENOENT" });
+  await live.toggle();
+  assert.equal(terminals.length, 1);
   const staged = path.join(terminals[0].directory, `${id}.json`);
   await fs.writeFile(staged, JSON.stringify({ id, receivedAt: Date.now(),
     snapshot: { outcome: "completed", files: {}, result: { kind: "request", file: app, line: 1,
@@ -410,7 +425,7 @@ test("Cancelling an edit restores the same playback without running code or chan
   });
   const store = new TraceStore();
   const inspector = new InspectorPanel(root, store, { view: { history: [] } }, {
-    highlightSample() {}, play: () => assert.fail("Cancel ran a sample"),
+    highlightSample() {}, paused: () => false, play: () => assert.fail("Cancel ran a sample"),
   });
   const form = { id: "test", name: "quote", parameters: [], file: app, line: 8 };
   const input = { input: '{"qty": 2}', returns: "{}" };
@@ -448,7 +463,7 @@ test("A sample survives a history refresh and clears when a file on its path cha
   const { InspectorPanel, TraceStore } = loadInspector({
     window: { createWebviewPanel: () => panel }, ViewColumn: { Beside: 2 }, Uri: { joinPath: path.join },
   });
-  const inspector = new InspectorPanel(root, new TraceStore(), { view: { history: [] } }, {});
+  const inspector = new InspectorPanel(root, new TraceStore(), { view: { history: [] } }, { paused: () => false });
   const story = { entry: { file: app, line: 1 }, target: { file: repo, line: 4 }, steps: [], notes: [] };
   inspector.showDataStory(story);
   receive({ type: "ready" });

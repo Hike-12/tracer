@@ -35,6 +35,7 @@ let live: PanelHistory | undefined;
 let current: number | undefined;
 let showingInput = false;
 let busy = false;
+let paused = false;
 let watch: string | undefined;
 let valueText = "";
 let copyRequest = 0;
@@ -95,8 +96,8 @@ function source(id: string, location: SourceLocation | undefined, place: string,
 
 function formBusy(value: boolean, showResult = false): void {
   busy = value;
-  button("play").disabled = busy;
-  button("play-final").disabled = busy;
+  button("play").disabled = busy || paused;
+  button("play-final").disabled = busy || paused;
   button("use-example").disabled = busy;
   button("cancel-edit").disabled = busy;
   button("format-input").disabled = busy || !edit("input-json").value.trim();
@@ -223,7 +224,7 @@ function formatEditor(): void {
 
 function submit(event: SubmitEvent): void {
   event.preventDefault();
-  if (!form || busy) return;
+  if (!form || busy || paused) return;
   const input = edit("input-json").value.trim();
   const method = select("route-method").value;
   const url = check("route-url").value.trim();
@@ -713,6 +714,19 @@ function drawRun(includePackages: boolean, position?: "first" | "final"): void {
 function history(saved?: PanelHistory): void {
   if (!saved) return;
   live = saved;
+  const nextPaused = saved.paused === true;
+  if (paused !== nextPaused) {
+    const resumeFocused = document.activeElement === button("resume-tracing");
+    paused = nextPaused;
+    element("paused").hidden = !paused;
+    for (const id of ["find-route", "try-function", "try-demo", "new-route", "new-function", "choose-function"]) {
+      button(id).disabled = paused;
+    }
+    formBusy(false);
+    if (resumeFocused && !paused) {
+      (showingInput ? edit("input-json") : replay ? element("step-title") : button("find-route")).focus();
+    }
+  }
   const name = { stopped: "Record requests", starting: "Starting…", on: "Recording requests", off: "Recording paused" };
   const short = { stopped: "Record", starting: "Starting…", on: "Recording", off: "Paused" };
   const action = { stopped: "Start recording", starting: "Starting…", on: "Pause recording", off: "Resume recording" };
@@ -725,8 +739,9 @@ function history(saved?: PanelHistory): void {
   record.dataset.recording = String(saved.state === "on");
   element("server-status").textContent = saved.error ?? help[saved.state];
   button("record").textContent = action[saved.state];
-  button("record").disabled = saved.state === "starting";
+  button("record").disabled = paused || saved.state === "starting";
   button("terminal").hidden = !saved.terminal && saved.state !== "stopped";
+  button("terminal").disabled = paused;
   button("terminal").textContent = saved.terminal ? "Show tracing terminal" : "Open tracing terminal";
   button("server-command").hidden = saved.state !== "stopped";
   element("runs-empty").hidden = !!saved.runs.length;
@@ -782,7 +797,8 @@ document.addEventListener("keydown", event => {
 const actions = { "try-function": "pick-function", "new-function": "pick-function", "find-route": "find-route",
   "new-route": "find-route", "try-demo": "demo", guide: "guide",
   "clear-runs": "clear-runs", record: "toggle-live", terminal: "terminal", "server-command": "server-command",
-  "edit-input": "edit-input", "cancel-edit": "cancel-edit", export: "export", "copy-diagram": "copy-diagram" };
+  "edit-input": "edit-input", "cancel-edit": "cancel-edit", "resume-tracing": "resume-tracing",
+  export: "export", "copy-diagram": "copy-diagram" };
 for (const [id, message] of Object.entries(actions)) button(id).onclick = () => {
   const menu = button(id).closest<HTMLDetailsElement>(".menu");
   if (menu && id !== "record") closeMenu(menu);

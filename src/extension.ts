@@ -17,13 +17,16 @@ import { normalizedFilePath, sourceChanged, summarizeResult, TraceStore } from "
 const selector = ["python", "javascript", "typescript"].map((language) => ({ language, scheme: "file" }));
 
 export function activate(context: vscode.ExtensionContext): void {
+  let enabled = context.workspaceState.get("enabled", true);
+  let activity = new AbortController();
+  if (!enabled) activity.abort();
+  const tracingSignal = () => activity.signal;
+  const lensesChanged = new vscode.EventEmitter<void>();
   const store = new TraceStore();
-  const decorations = createDecorations(store, selector);
+  const decorations = createDecorations(store, selector, () => enabled);
   const status = vscode.window.createStatusBarItem("inlinetrace.status", vscode.StatusBarAlignment.Left, 40);
   status.name = "InlineTrace";
-  status.command = "inlinetrace.openInspector";
-  status.tooltip = "Open InlineTrace";
-  let enabled = context.workspaceState.get("enabled", true);
+  status.command = "inlinetrace.toggle";
   let run: AbortController | undefined;
   let followRequests = true;
   let savedRun: string | undefined;
@@ -31,9 +34,9 @@ export function activate(context: vscode.ExtensionContext): void {
   let lastPython = vscode.window.activeTextEditor?.document.languageId === "python" ? vscode.window.activeTextEditor : undefined;
   const edited = new Set<string>();
   const reader = new SampleReader(context.asAbsolutePath("runners/sample_trace.py"));
-  const samples = new SampleCommand(context, reader);
+  const samples = new SampleCommand(context, reader, tracingSignal);
   const live = new LiveRequests(context, (record) => {
-    if (record && record.run.id === latestRequest() && followRequests && !run) {
+    if (enabled && record && record.run.id === latestRequest() && followRequests && !run) {
       void showSaved(record);
     } else if (savedRun && !live.view.history.some((row) => row.id === savedRun)) {
       savedRun = undefined;
@@ -43,11 +46,30 @@ export function activate(context: vscode.ExtensionContext): void {
     sidebar.refresh();
     void vscode.commands.executeCommand("setContext", "inlinetrace.hasHistory", live.view.history.length > 0);
     refresh();
-  });
+  }, enabled);
   const inspector = new InspectorPanel(context.extensionUri, store, live, {
-    openRun: selectRun, play: playSample, highlightSample: decorations.showSampleMark,
+    openRun: selectRun, play: playSample, highlightSample: decorations.showSampleMark, paused: () => !enabled,
   });
   const sidebar = new RequestSidebar(live);
+
+  function canTrace(): boolean {
+    if (enabled) return true;
+    void vscode.window.showInformationMessage("InlineTrace is off. Click InlineTrace · Off in the status bar to turn it on.");
+    return false;
+  }
+
+  async function openSample(read: (signal: AbortSignal) => Promise<SampleForm | undefined>): Promise<void> {
+    if (!canTrace()) return;
+    const signal = activity.signal;
+    try {
+      const form = await read(signal);
+      if (form && !signal.aborted) inspector.showInput(form);
+    } catch (error) {
+      if (!signal.aborted && error instanceof Error && error.message !== "Sample cancelled.") {
+        void vscode.window.showInformationMessage(error.message);
+      }
+    }
+  }
 
   function latestRequest(): string | undefined {
     return live.view.history.find(row => !row.kind || row.kind === "request")?.id;
@@ -109,6 +131,10 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   async function playSample(form: SampleForm, input: SampleInput, showResult: boolean): Promise<void> {
+    if (!enabled) {
+      inspector.sampleError("Turn InlineTrace on to run this sample.", form.id);
+      return;
+    }
     if (!vscode.workspace.isTrusted) return;
     followRequests = false;
     const revision = ++requestRevision;
@@ -148,15 +174,12 @@ export function activate(context: vscode.ExtensionContext): void {
   function refresh(): void {
     const liveState = live.view.state;
     const hasServer = liveState === "on" || liveState === "off";
-    status.text = "InlineTrace" + (hasServer ? liveState === "on" ? " · Recording" : " · Paused" :
-      run ? " · Running" : "");
+    status.text = "InlineTrace" + (!enabled ? " · Off" : hasServer ?
+      liveState === "on" ? " · Recording" : " · Recording paused" : run ? " · Running" : "");
+    const shortcut = process.platform === "darwin" ? "⌘⌥P" : "Ctrl+Alt+P";
+    status.tooltip = `Turn InlineTrace ${enabled ? "off" : "on"} (${shortcut})`;
     status.accessibilityInformation = { label: status.text };
-    if (run || hasServer || supports(vscode.window.activeTextEditor?.document) || live.view.history.length) {
-      status.show();
-    } else {
-      status.hide();
-    }
-    void vscode.commands.executeCommand("setContext", "inlinetrace.hasTraces", !!store.run);
+    void vscode.commands.executeCommand("setContext", "inlinetrace.hasTraces", enabled && !!store.run);
     decorations.refresh();
     inspector.refresh();
   }
@@ -182,7 +205,7 @@ export function activate(context: vscode.ExtensionContext): void {
   ): Promise<void> {
     if (!enabled || !vscode.workspace.isTrusted || !supports(document) || document.isDirty || document.isUntitled) {
       if (manual) {
-        const reason = !enabled ? "Turn file tracing on with InlineTrace: Toggle." :
+        const reason = !enabled ? "Turn tracing on with InlineTrace: Toggle On or Off." :
           !vscode.workspace.isTrusted ? "Trust this workspace to run its code." :
           !supports(document) ? "Open a Python, JavaScript, or TypeScript file." : "Save this file, then run it again.";
         void vscode.window.showInformationMessage(reason);
@@ -281,6 +304,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     status,
+    lensesChanged,
     inspector,
     samples,
     reader,
@@ -288,49 +312,30 @@ export function activate(context: vscode.ExtensionContext): void {
     sidebar,
     vscode.window.createTreeView("inlinetrace.requests", { treeDataProvider: sidebar }),
     ...decorations.disposables,
-    { dispose: () => run?.abort() },
-    registerCodeLens(reader),
-    registerShapeCommand(context, inspector, store),
-    vscode.commands.registerCommand("inlinetrace.tryJson", async (uri?: vscode.Uri, line?: number, version?: number) => {
-      try {
-        const form = await samples.select(uri, line, version);
-        if (form) inspector.showInput(form);
-      } catch (error) {
-        if (error instanceof Error && error.message !== "Sample cancelled.") void vscode.window.showInformationMessage(error.message);
-      }
-    }),
-    vscode.commands.registerCommand("inlinetrace.pickFunction", async () => {
-      try {
-        const form = await samples.pick(lastPython);
-        if (form) inspector.showInput(form);
-      } catch (error) {
-        if (error instanceof Error && error.message !== "Sample cancelled.") void vscode.window.showInformationMessage(error.message);
-      }
-    }),
-    vscode.commands.registerCommand("inlinetrace.findRoute", async () => {
-      try {
+    { dispose: () => { activity.abort(); run?.abort(); } },
+    registerCodeLens(reader, lensesChanged.event, tracingSignal),
+    registerShapeCommand(context, inspector, store, tracingSignal),
+    vscode.commands.registerCommand("inlinetrace.tryJson", (uri?: vscode.Uri, line?: number, version?: number) =>
+      openSample(() => samples.select(uri, line, version))),
+    vscode.commands.registerCommand("inlinetrace.pickFunction", () => openSample(() => samples.pick(lastPython))),
+    vscode.commands.registerCommand("inlinetrace.findRoute", () =>
+      openSample(async signal => {
         const form = await samples.findRoute();
-        if (form) {
-          await inspector.openSourceBeside(await vscode.workspace.openTextDocument(vscode.Uri.file(form.file)), form.line - 1);
-          inspector.showInput(form);
-        }
-      } catch (error) {
-        if (error instanceof Error && error.message !== "Sample cancelled.") void vscode.window.showInformationMessage(error.message);
-      }
-    }),
-    vscode.commands.registerCommand("inlinetrace.tryDemo", async () => {
-      const uri = vscode.Uri.joinPath(context.extensionUri, "demo", "shop", "routes.py");
-      try {
+        if (!form || signal.aborted) return;
+        const document = await vscode.workspace.openTextDocument(vscode.Uri.file(form.file));
+        if (!signal.aborted) await inspector.openSourceBeside(document, form.line - 1);
+        return form;
+      })),
+    vscode.commands.registerCommand("inlinetrace.tryDemo", () =>
+      openSample(async signal => {
+        const uri = vscode.Uri.joinPath(context.extensionUri, "demo", "shop", "routes.py");
         const document = await vscode.workspace.openTextDocument(uri);
+        if (signal.aborted) return;
         const line = document.getText().split(/\r?\n/).findIndex(text => text.startsWith("def quote("));
         if (line < 0) throw new Error("Couldn't find the demo route.");
         await inspector.openSourceBeside(document, line);
-        const form = await samples.select(uri, line + 1, undefined, "demo");
-        if (form) inspector.showInput(form);
-      } catch (error) {
-        if (error instanceof Error && error.message !== "Sample cancelled.") void vscode.window.showInformationMessage(error.message);
-      }
-    }),
+        if (!signal.aborted) return samples.select(uri, line + 1, undefined, "demo");
+      })),
     vscode.commands.registerCommand("inlinetrace.openGuide", async () => {
       const guide = vscode.Uri.joinPath(context.extensionUri, "docs", "guide.md");
       try {
@@ -340,12 +345,15 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
     vscode.commands.registerCommand("inlinetrace.tracePythonTarget", async (uri?: vscode.Uri, version?: number, target?: TraceTarget) => {
+      if (!canTrace()) return;
+      const signal = activity.signal;
       if (!uri || !target) {
         void vscode.window.showInformationMessage("Click Run real request above a Python route or Trace Test above a test.");
         return;
       }
       const document = await vscode.workspace.openTextDocument(uri);
-      if (!enabled || !vscode.workspace.isTrusted) {
+      if (signal.aborted) return;
+      if (!vscode.workspace.isTrusted) {
         void vscode.window.showInformationMessage("Enable InlineTrace in a trusted workspace.");
         return;
       }
@@ -354,6 +362,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       const request = target.kind === "request" ? await promptRequest(context.workspaceState, uri, target) : undefined;
+      if (signal.aborted) return;
       if (target.kind === "request" && (!request || document.version !== version)) {
         return;
       }
@@ -382,14 +391,27 @@ export function activate(context: vscode.ExtensionContext): void {
       void vscode.window.showInformationMessage("Run a file, request, or test before exporting trace logs.");
     }),
     vscode.commands.registerCommand("inlinetrace.clear", clear),
-    vscode.commands.registerCommand("inlinetrace.toggle", () => {
+    vscode.commands.registerCommand("inlinetrace.toggle", async () => {
       enabled = !enabled;
-      void context.workspaceState.update("enabled", enabled);
       if (enabled) {
-        refresh();
+        activity = new AbortController();
       } else {
-        clear();
+        activity.abort();
+        samples.cancel();
+        requestRevision++;
+        if (run) {
+          run.abort();
+          run = undefined;
+          store.finish("error", 0, "Turned off while tracing.");
+        }
       }
+      const capture = live.setEnabled(enabled).catch(() => {
+        void vscode.window.showWarningMessage("Couldn't change request recording. Check the tracing server before continuing.");
+      });
+      void vscode.commands.executeCommand("setContext", "inlinetrace.paused", !enabled);
+      lensesChanged.fire();
+      refresh();
+      await Promise.all([capture, context.workspaceState.update("enabled", enabled)]);
     }),
     vscode.window.onDidChangeActiveTextEditor(editor => {
       if (editor?.document.languageId === "python") lastPython = editor;
@@ -440,5 +462,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
   );
+  void vscode.commands.executeCommand("setContext", "inlinetrace.paused", !enabled);
+  status.show();
   refresh();
 }

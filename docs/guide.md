@@ -19,6 +19,8 @@ Choose **Try the demo** in the sidebar. The `POST /quotes` sample includes a car
 
 The theme button starts in **Auto**, which follows VS Code. Click it to switch to **Cookie** (dark), **Crème** (light), or back to **Auto**.
 
+Press **Ctrl+Alt+P** (**⌘⌥P** on Mac) to turn InlineTrace off or on. You can also click **InlineTrace** in the status bar or run **InlineTrace: Toggle On or Off** from the Command Palette. Turning it off hides inline values and stops new captures. The server stays up, saved runs stay available, and VS Code remembers the switch for this workspace.
+
 ![The POST /quotes route and its sample cart side by side in VS Code](./images/input.png)
 
 Use **Next step** and **Back** or the **←** and **→** keys to move through the run. **Home** returns to the first step and **End** jumps to the result.

@@ -12,6 +12,7 @@ import { normalizedFilePath, sourceChanged, SourceLocation, TraceStore, ValueTra
 
 export interface PanelHistory {
   state: "stopped" | "starting" | "on" | "off";
+  paused: boolean;
   runs: { id: string; label: string; status: string; date: number; kind: string }[];
   terminal: boolean;
   error?: string;
@@ -21,6 +22,7 @@ interface PanelActions {
   openRun(id: string): Promise<boolean>;
   play(form: SampleForm, input: SampleInput, showResult: boolean): Promise<void>;
   highlightSample(mark?: SampleMark): void;
+  paused(): boolean;
 }
 
 // Use the same small stroke icons at every panel width. Button labels remain
@@ -86,7 +88,13 @@ export function inspectorHtml(script: string, styles: string, source: string, no
       <button type="button" class="quiet" id="guide" aria-label="Guide" title="Open the guide">${icon("guide")}<span>Guide</span></button>
     </div>
   </header>
-  <p id="notice" class="notice" role="status" hidden></p>
+  <div>
+    <div id="paused" class="notice" hidden>
+      <span role="status">InlineTrace is off.</span>
+      <button type="button" id="resume-tracing" class="secondary">Turn on</button>
+    </div>
+    <p id="notice" class="notice" role="status" hidden></p>
+  </div>
   <main>
     <section id="home" class="content home" aria-labelledby="home-title">
       <h1 id="home-title">Trace your JSON</h1>
@@ -374,7 +382,7 @@ export class InspectorPanel implements vscode.Disposable {
   refresh(force = false): void {
     if (!this.ready || !this.panel) return;
     const { history, state, error, mode } = this.live.view;
-    const saved: PanelHistory = { state, error, terminal: mode === "terminal", runs: history.map(row => ({
+    const saved: PanelHistory = { state, error, paused: this.actions.paused(), terminal: mode === "terminal", runs: history.map(row => ({
       id: row.id, label: runLabel(row), status: runStatus(row), date: row.receivedAt, kind: row.kind ?? "request",
     })) };
     const data = this.store.inspection();
@@ -430,6 +438,9 @@ export class InspectorPanel implements vscode.Disposable {
         return;
       case "guide":
         await vscode.commands.executeCommand("inlinetrace.openGuide");
+        return;
+      case "resume-tracing":
+        if (this.actions.paused()) await vscode.commands.executeCommand("inlinetrace.toggle");
         return;
       case "toggle-live":
         await this.live.toggle();

@@ -4,11 +4,13 @@ Paste a Flask URL and sample JSON to see what your handler would return. Step in
 
 ## Try it in VS Code
 
-1. In VS Code 1.100 or newer, run **Extensions: Install from VSIX…** and select `inlinetrace-0.6.1.vsix`. Open your project folder and select a Python interpreter. Samples use the Python standard library.
+1. In VS Code 1.100 or newer, run **Extensions: Install from VSIX…** and select `inlinetrace-0.6.2.vsix`. Open your project folder and select a Python interpreter. Samples use the Python standard library.
 2. Open **InlineTrace → Find Flask route** and paste a method and URL such as `POST {{baseUrl}}/api/orders/42?coupon=SAVE`. You can also click **Try route with JSON** above a handler or **Try with JSON** above a function.
 3. Paste a sample body or choose **Use example** when available. **Format** indents pasted JSON. Choose **Play sample** to step through the code or **Run to result** to go straight to the response.
 
 Use **←** and **→** to step, **Home** to start over, or **End** to jump to **Final**. Click **Steps** to make more room for JSON. You can collapse nested fields and still use **Copy JSON** to copy the whole selected value.
+
+Press **Ctrl+Alt+P** (**⌘⌥P** on Mac) to turn InlineTrace off or on. You can also click **InlineTrace** in the status bar. The switch applies to this workspace and keeps your saved runs.
 
 **Try the demo** opens a checkout across eight Python files. Change the first quantity from `2` to `3` with **Edit JSON**, then run it again. Expand **Changes from the previous run** to see why delivery became free.
 

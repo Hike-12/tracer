@@ -6,17 +6,24 @@ import type { InspectorPanel } from "./inspectorPanel";
 import { resolvePython } from "./pythonEnvironment";
 import { sourceChanged, TraceStore } from "./traceStore";
 
-export function registerShapeCommand(context: vscode.ExtensionContext, inspector: InspectorPanel, store: TraceStore): vscode.Disposable {
+export function registerShapeCommand(context: vscode.ExtensionContext, inspector: InspectorPanel, store: TraceStore,
+  tracingSignal: () => AbortSignal): vscode.Disposable {
   let active: AbortController | undefined;
   const command = vscode.commands.registerCommand("inlinetrace.showDataShape", async (uri?: vscode.Uri, line?: number) => {
+    const activity = tracingSignal();
+    if (activity.aborted) {
+      void vscode.window.showInformationMessage("Turn InlineTrace on to see a data shape.");
+      return;
+    }
     const editor = vscode.window.activeTextEditor;
     const fromEditor = typeof line !== "number";
     if (!uri && !editor) return;
     active?.abort();
     const current = new AbortController();
     active = current;
+    const signal = AbortSignal.any([activity, current.signal]);
     const document = uri ? await vscode.workspace.openTextDocument(uri) : editor!.document;
-    if (current.signal.aborted) return;
+    if (signal.aborted) return;
     if (document.languageId !== "python" || document.uri.scheme !== "file") {
       void vscode.window.showInformationMessage("Open a Python file to see a sample at this line.");
       return;
@@ -35,11 +42,11 @@ export function registerShapeCommand(context: vscode.ExtensionContext, inspector
     try {
       await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "Reading Python code…" }, async () => {
         const python = await resolvePython(document.uri, root);
-        if (current.signal.aborted) return;
+        if (signal.aborted) return;
         const story = await new Promise<DataStory>((resolve, reject) => {
           const child = execFile(python.executable, [...(python.args ?? []), "-I", "-S", "-B", "-X", "utf8",
             context.asAbsolutePath("runners/shape_trace.py")], {
-            cwd: root, encoding: "utf8", timeout: 20000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, signal: current.signal,
+            cwd: root, encoding: "utf8", timeout: 20000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, signal,
           }, (error, stdout) => {
             if (error) {
               reject(error);
@@ -50,7 +57,7 @@ export function registerShapeCommand(context: vscode.ExtensionContext, inspector
           child.stdin?.on("error", () => undefined);
           child.stdin?.end(JSON.stringify({ file: document.uri.fsPath, line: targetLine, roots, overlays, variable }));
         });
-        if (current.signal.aborted) return;
+        if (signal.aborted) return;
         if (document.version !== version) {
           void vscode.window.showInformationMessage("This file changed. Choose Show Data Shape Here again.");
           return;
@@ -61,10 +68,10 @@ export function registerShapeCommand(context: vscode.ExtensionContext, inspector
             store.run?.id === data.run.id) {
           story.target.observed = observedShape(data.trace, story.target);
         }
-        if (!current.signal.aborted) inspector.showDataStory(story);
+        if (!signal.aborted) inspector.showDataStory(story);
       });
     } catch {
-      if (!current.signal.aborted) void vscode.window.showWarningMessage("Couldn't read this file. Check the selected Python interpreter and try again.");
+      if (!signal.aborted) void vscode.window.showWarningMessage("Couldn't read this file. Check the selected Python interpreter and try again.");
     } finally {
       if (active === current) active = undefined;
     }

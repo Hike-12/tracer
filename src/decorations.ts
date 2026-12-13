@@ -7,7 +7,7 @@ export interface SampleMark extends SourceLocation {
   error?: string;
 }
 
-export function createDecorations(store: TraceStore, selector: vscode.DocumentSelector) {
+export function createDecorations(store: TraceStore, selector: vscode.DocumentSelector, enabled: () => boolean) {
   const closedFiles = new Set<string>();
   let samplePreview: { run: string; key: string; trace: FileTrace } | undefined;
   const painted = new WeakMap<vscode.TextEditor, { trace: FileTrace; limit: number; version: number }>();
@@ -23,6 +23,7 @@ export function createDecorations(store: TraceStore, selector: vscode.DocumentSe
   });
 
   function traceFor(file: string): FileTrace | undefined {
+    if (!enabled()) return undefined;
     const key = normalizedFilePath(file);
     if (closedFiles.has(key) || store.isSourceHidden(file)) return undefined;
     if (!store.isSample) return store.get(file);
@@ -119,6 +120,7 @@ export function createDecorations(store: TraceStore, selector: vscode.DocumentSe
 
   const provider = vscode.languages.registerHoverProvider(selector, {
     provideHover(document, position) {
+      if (!enabled()) return undefined;
       const file = document.uri.fsPath;
       if (closedFiles.has(normalizedFilePath(file)) || store.isSourceHidden(file)) {
         return undefined;

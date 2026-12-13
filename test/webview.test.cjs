@@ -68,6 +68,20 @@ test("Offline playback in a wide editor and a narrow split", async t => {
     await button("Format").click();
     const formatted = '{\n  "id": 9007199254740993,\n  "qty": 2\n}';
     assert.equal(await input.inputValue(), formatted);
+    const history = paused => page.evaluate(paused => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "history", saved: { paused, state: "stopped", runs: [] } },
+      }));
+    }, paused);
+    await history(true);
+    assert(await button("Run to result").isDisabled());
+    await input.press("Control+Enter");
+    assert.equal(await lastMessage("play-sample"), undefined);
+    await button("Turn on").click();
+    assert(await lastMessage("resume-tracing"));
+    await history(false);
+    assert.equal(await input.inputValue(), formatted);
+    assert(await button("Turn on").isHidden());
     await input.press("Control+Enter");
     assert.equal((await lastMessage("play-sample")).input, formatted);
   });

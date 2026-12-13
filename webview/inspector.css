@@ -521,6 +521,17 @@ body[data-theme="dark"] .icon-dark {
   overflow-wrap: anywhere;
 }
 
+#paused {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#resume-tracing {
+  white-space: nowrap;
+}
+
 #run-list {
   list-style: none;
   margin: 0;

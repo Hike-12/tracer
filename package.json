@@ -2,7 +2,7 @@
   "name": "inlinetrace",
   "displayName": "InlineTrace",
   "description": "Follow JSON through a Flask route or Python function locally, with your server and database off.",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "publisher": "Aliqyaan",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -160,19 +160,19 @@
       },
       {
         "command": "inlinetrace.toggle",
-        "title": "InlineTrace: Toggle"
+        "title": "InlineTrace: Toggle On or Off"
       }
     ],
     "menus": {
       "editor/context": [
         {
           "command": "inlinetrace.tryJson",
-          "when": "editorLangId == python && resourceScheme == file",
+          "when": "editorLangId == python && resourceScheme == file && !inlinetrace.paused",
           "group": "navigation@80"
         },
         {
           "command": "inlinetrace.showDataShape",
-          "when": "editorLangId == python && resourceScheme == file",
+          "when": "editorLangId == python && resourceScheme == file && !inlinetrace.paused",
           "group": "1_modification@80"
         }
       ],
@@ -235,6 +235,12 @@
       ]
     },
     "keybindings": [
+      {
+        "command": "inlinetrace.toggle",
+        "key": "ctrl+alt+p",
+        "mac": "cmd+alt+p",
+        "when": "!terminalFocus"
+      },
       {
         "command": "inlinetrace.runFile",
         "key": "ctrl+alt+t",

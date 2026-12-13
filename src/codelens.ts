@@ -31,13 +31,14 @@ export interface RequestPayload {
 const SECRET_NAME = /KEY|SECRET|TOKEN|PASSWORD|AUTH|COOKIE/i;
 const methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "TRACE"];
 
-export function registerCodeLens(reader: SampleReader): vscode.Disposable {
+export function registerCodeLens(reader: SampleReader, onDidChangeCodeLenses: vscode.Event<void>,
+  tracingSignal: () => AbortSignal): vscode.Disposable {
   interface Lenses {
     targets: TraceTarget[];
     functions: { line: number; definitionLine: number; flask?: boolean }[];
   }
   const cache = new WeakMap<vscode.TextDocument, {
-    version: number; lenses: Promise<Lenses>; rendered?: vscode.CodeLens[]; abort: AbortController;
+    version: number; lenses: Promise<Lenses>; rendered?: vscode.CodeLens[]; abort: AbortController; activity: AbortSignal;
   }>();
 
   async function parse(document: vscode.TextDocument, signal: AbortSignal): Promise<Lenses> {
@@ -52,21 +53,23 @@ export function registerCodeLens(reader: SampleReader): vscode.Disposable {
   }
 
   return vscode.languages.registerCodeLensProvider({ language: "python", scheme: "file" }, {
+    onDidChangeCodeLenses,
     async provideCodeLenses(document, token) {
-      if (!vscode.workspace.isTrusted || token.isCancellationRequested) {
+      const activity = tracingSignal();
+      if (activity.aborted || !vscode.workspace.isTrusted || token.isCancellationRequested) {
         return [];
       }
       const version = document.version;
       let entry = cache.get(document);
-      if (entry?.version !== version) {
+      if (entry?.version !== version || (!entry.rendered && entry.activity.aborted)) {
         entry?.abort.abort();
         const abort = new AbortController();
-        entry = { version, lenses: parse(document, abort.signal), abort };
+        entry = { version, lenses: parse(document, AbortSignal.any([activity, abort.signal])), abort, activity };
         cache.set(document, entry);
       }
       try {
         const { targets, functions } = await entry.lenses;
-        if (token.isCancellationRequested || document.version !== version) {
+        if (activity.aborted || token.isCancellationRequested || document.version !== version) {
           return [];
         }
         if (entry.rendered) return entry.rendered;
