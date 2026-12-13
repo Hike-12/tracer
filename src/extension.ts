@@ -9,7 +9,8 @@ import { LiveRequests, RunRecord } from "./liveRequests";
 import { resolvePython } from "./pythonEnvironment";
 import { RequestSidebar } from "./requestSidebar";
 import { registerShapeCommand } from "./shapeCommand";
-import { SampleCommand, SampleInput } from "./sampleCommand";
+import { SampleCommand, SampleForm, SampleInput } from "./sampleCommand";
+import { SampleReader } from "./sampleReader";
 import { runTrace } from "./runnerProcess";
 import { normalizedFilePath, sourceChanged, summarizeResult, TraceStore } from "./traceStore";
 
@@ -29,7 +30,8 @@ export function activate(context: vscode.ExtensionContext): void {
   let requestRevision = 0;
   let lastPython = vscode.window.activeTextEditor?.document.languageId === "python" ? vscode.window.activeTextEditor : undefined;
   const edited = new Set<string>();
-  const samples = new SampleCommand(context);
+  const reader = new SampleReader(context.asAbsolutePath("runners/sample_trace.py"));
+  const samples = new SampleCommand(context, reader);
   const live = new LiveRequests(context, (record) => {
     if (record && record.run.id === latestRequest() && followRequests && !run) {
       void showSaved(record);
@@ -106,18 +108,18 @@ export function activate(context: vscode.ExtensionContext): void {
     });
   }
 
-  async function playSample(id: string, input: SampleInput, showResult: boolean): Promise<void> {
+  async function playSample(form: SampleForm, input: SampleInput, showResult: boolean): Promise<void> {
     if (!vscode.workspace.isTrusted) return;
     followRequests = false;
     const revision = ++requestRevision;
     const recordedAt = Date.now();
     try {
-      const result = await samples.play(id, input);
+      const result = await samples.play(form, input);
       if (!result || revision !== requestRevision) return;
-      const { trace, form, roots } = result;
+      const { trace, roots } = result;
       const issue = trace.sample?.issue;
       if (issue?.kind === "input" && !trace.steps?.length) {
-        inspector.sampleError(issue.message, id);
+        inspector.sampleError(issue.message, form.id);
         return;
       }
       run?.abort();
@@ -125,16 +127,17 @@ export function activate(context: vscode.ExtensionContext): void {
       const first = trace.steps?.[0];
       const record = {
         run: { id: randomUUID().replaceAll("-", ""), file: first?.file ?? form.file, line: first?.line ?? form.line,
-          label: form.name, roots, recordedAt, includeLibraries: false },
+          label: form.route && input.route ? input.route.method + " " + form.route.path : form.name,
+          roots, recordedAt, includeLibraries: false },
         trace,
       };
       savedRun = undefined;
       display(record);
-      inspector.showSampleRun(record.run.id, showResult || !!issue);
+      inspector.showSampleRun(record.run.id, input, showResult || !!issue);
       save(record);
       refresh();
     } catch (error) {
-      if (revision === requestRevision) inspector.sampleError(error instanceof Error ? error.message : "Couldn't try this function.", id);
+      if (revision === requestRevision) inspector.sampleError(error instanceof Error ? error.message : "Couldn't try this function.", form.id);
     }
   }
 
@@ -280,12 +283,13 @@ export function activate(context: vscode.ExtensionContext): void {
     status,
     inspector,
     samples,
+    reader,
     live,
     sidebar,
     vscode.window.createTreeView("inlinetrace.requests", { treeDataProvider: sidebar }),
     ...decorations.disposables,
     { dispose: () => run?.abort() },
-    registerCodeLens(context),
+    registerCodeLens(reader),
     registerShapeCommand(context, inspector, store),
     vscode.commands.registerCommand("inlinetrace.tryJson", async (uri?: vscode.Uri, line?: number, version?: number) => {
       try {
@@ -303,14 +307,25 @@ export function activate(context: vscode.ExtensionContext): void {
         if (error instanceof Error && error.message !== "Sample cancelled.") void vscode.window.showInformationMessage(error.message);
       }
     }),
+    vscode.commands.registerCommand("inlinetrace.findRoute", async () => {
+      try {
+        const form = await samples.findRoute();
+        if (form) {
+          await inspector.openSourceBeside(await vscode.workspace.openTextDocument(vscode.Uri.file(form.file)), form.line - 1);
+          inspector.showInput(form);
+        }
+      } catch (error) {
+        if (error instanceof Error && error.message !== "Sample cancelled.") void vscode.window.showInformationMessage(error.message);
+      }
+    }),
     vscode.commands.registerCommand("inlinetrace.tryDemo", async () => {
-      const uri = vscode.Uri.joinPath(context.extensionUri, "demo", "shop", "pipeline.py");
+      const uri = vscode.Uri.joinPath(context.extensionUri, "demo", "shop", "routes.py");
       try {
         const document = await vscode.workspace.openTextDocument(uri);
-        const line = document.getText().split(/\r?\n/).findIndex(text => text.startsWith("def build_quote("));
-        if (line < 0) throw new Error("Couldn't find the demo function.");
-        await inspector.openDemoSource(document, line);
-        const form = await samples.select(uri, line + 1, undefined, true);
+        const line = document.getText().split(/\r?\n/).findIndex(text => text.startsWith("def quote("));
+        if (line < 0) throw new Error("Couldn't find the demo route.");
+        await inspector.openSourceBeside(document, line);
+        const form = await samples.select(uri, line + 1, undefined, "demo");
         if (form) inspector.showInput(form);
       } catch (error) {
         if (error instanceof Error && error.message !== "Sample cancelled.") void vscode.window.showInformationMessage(error.message);
@@ -326,7 +341,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand("inlinetrace.tracePythonTarget", async (uri?: vscode.Uri, version?: number, target?: TraceTarget) => {
       if (!uri || !target) {
-        void vscode.window.showInformationMessage("Click Trace Request above a Python route or Trace Test above a test.");
+        void vscode.window.showInformationMessage("Click Run real request above a Python route or Trace Test above a test.");
         return;
       }
       const document = await vscode.workspace.openTextDocument(uri);
@@ -335,7 +350,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       if (document.isDirty || document.version !== version || document.languageId !== "python") {
-        void vscode.window.showInformationMessage("Save the Python file and select Trace Request or Trace Test again.");
+        void vscode.window.showInformationMessage("Save the Python file and choose Run real request or Trace Test again.");
         return;
       }
       const request = target.kind === "request" ? await promptRequest(context.workspaceState, uri, target) : undefined;

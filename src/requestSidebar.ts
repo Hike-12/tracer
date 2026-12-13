@@ -5,8 +5,9 @@ function runItem(run: RunSummary): vscode.TreeItem {
   const item = new vscode.TreeItem(runLabel(run));
   const time = new Date(run.receivedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   item.id = run.id;
-  item.description = runStatus(run) + " · " + time;
-  item.tooltip = [runLabel(run), item.description, new Date(run.receivedAt).toLocaleDateString()].join("\n");
+  item.description = (run.status ?? runStatus(run)) + " · " + time;
+  const source = "label" in run && run.kind === "sample" ? "Local sample" : undefined;
+  item.tooltip = [source, runLabel(run), item.description, new Date(run.receivedAt).toLocaleDateString()].filter(Boolean).join("\n");
   item.contextValue = "inlinetrace.request";
   const icon = "label" in run ? run.kind === "sample" ? "json" : run.kind === "test" ? "beaker" : "file-code"
     : "arrow-right";

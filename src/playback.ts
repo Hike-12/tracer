@@ -32,10 +32,31 @@ export interface Playback {
   queries?: number;
   failure?: TraceFailure;
   packageCapture?: boolean;
+  route?: boolean;
+  previous?: { output: JsonValue; status?: number; firstBranch?: number };
+}
+
+export function compareSamples(previous: Playback, next: Playback): Playback["previous"] {
+  if (previous.kind !== "sample" || next.kind !== "sample" || previous.output === undefined ||
+      next.output === undefined || previous.source?.file !== next.source?.file ||
+      previous.source?.func !== next.source?.func) return;
+  const comparison: Playback["previous"] = { output: previous.output, status: previous.status };
+  const count = Math.min(previous.steps.length, next.steps.length);
+  for (let index = 0; index < count; index++) {
+    const old = previous.steps[index];
+    const step = next.steps[index];
+    if (step.file !== old.file || step.line !== old.line || step.kind !== old.kind || step.func !== old.func) break;
+    if (step.branch !== undefined && old.branch !== undefined && step.branch !== old.branch) {
+      comparison.firstBranch = index;
+      break;
+    }
+  }
+  return comparison;
 }
 
 function stepTitle(step: TraceStep): string {
   if (step.exception) return "Error on this line";
+  if (step.note?.startsWith("Used sample return for ")) return "Sample · " + step.note.slice("Used sample return for ".length);
   if (step.note) return step.note;
   if (step.func === "<module>" && step.kind === "call") return "Start file";
   if (step.kind === "call") return step.func ? "Enter " + step.func : "Enter function";
@@ -89,7 +110,8 @@ export function buildPlayback(run: TraceRun, trace: TraceSnapshot, includePackag
     end: sample?.target ?? (request && request.line > 0 ? request : returnValue ? capturedReturn : undefined),
     issue: sample?.issue ?? (trace.error ? { ...entry, file: entry?.file ?? run.file, line: entry?.line ?? run.line,
       kind: "error", message: trace.error } : undefined),
-    steps, notes, byFile, status: request?.status, duration: request?.durationMs ?? trace.durationMs,
+    steps, notes, byFile, route: !!sample?.route, status: sample?.route?.status ?? request?.status,
+    duration: request?.durationMs ?? trace.durationMs,
     sql: trace.sql?.filter(query => visible(query.file)), queries: trace.queryCount, failure: trace.failure,
     packageCapture: run.includeLibraries,
   };

@@ -1,7 +1,6 @@
-import { execFile } from "node:child_process";
 import path from "node:path";
 import * as vscode from "vscode";
-import { resolvePython } from "./pythonEnvironment";
+import type { SampleReader } from "./sampleReader";
 
 interface Definition {
   name: string;
@@ -32,40 +31,24 @@ export interface RequestPayload {
 const SECRET_NAME = /KEY|SECRET|TOKEN|PASSWORD|AUTH|COOKIE/i;
 const methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "TRACE"];
 
-export function registerCodeLens(context: vscode.ExtensionContext): vscode.Disposable {
+export function registerCodeLens(reader: SampleReader): vscode.Disposable {
   interface Lenses {
     targets: TraceTarget[];
-    functions: { line: number; definitionLine: number }[];
+    functions: { line: number; definitionLine: number; flask?: boolean }[];
   }
-  const cache = new WeakMap<vscode.TextDocument, { version: number; lenses: Promise<Lenses> }>();
+  const cache = new WeakMap<vscode.TextDocument, {
+    version: number; lenses: Promise<Lenses>; rendered?: vscode.CodeLens[]; abort: AbortController;
+  }>();
 
-  async function parse(document: vscode.TextDocument): Promise<Lenses> {
+  async function parse(document: vscode.TextDocument, signal: AbortSignal): Promise<Lenses> {
     const source = document.getText();
     if (source.length > 4_000_000) {
       return { targets: [], functions: [] };
     }
     const root = vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath ?? path.dirname(document.uri.fsPath);
-    const python = await resolvePython(document.uri, root);
-    return new Promise((resolve, reject) => {
-      const child = execFile(python.executable, [
-        ...(python.args ?? []), "-I", "-S", "-B", "-X", "utf8", context.asAbsolutePath("runners/python_targets.py"),
-      ], {
-        cwd: root, encoding: "utf8", timeout: 4000, maxBuffer: 1024 * 1024,
-        env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1" },
-      }, (error, stdout) => {
-        if (error) {
-          reject(error);
-          return;
-        }
-        try {
-          resolve(JSON.parse(stdout) as Lenses);
-        } catch (error) {
-          reject(error);
-        }
-      });
-      child.stdin?.on("error", () => undefined);
-      child.stdin?.end(source, "utf8");
-    });
+    return reader.read<Lenses>(document.uri, [root], {
+      action: "lenses", line: 1, overlays: { [document.uri.fsPath]: source },
+    }, signal);
   }
 
   return vscode.languages.registerCodeLensProvider({ language: "python", scheme: "file" }, {
@@ -76,7 +59,9 @@ export function registerCodeLens(context: vscode.ExtensionContext): vscode.Dispo
       const version = document.version;
       let entry = cache.get(document);
       if (entry?.version !== version) {
-        entry = { version, lenses: parse(document) };
+        entry?.abort.abort();
+        const abort = new AbortController();
+        entry = { version, lenses: parse(document, abort.signal), abort };
         cache.set(document, entry);
       }
       try {
@@ -84,20 +69,24 @@ export function registerCodeLens(context: vscode.ExtensionContext): vscode.Dispo
         if (token.isCancellationRequested || document.version !== version) {
           return [];
         }
+        if (entry.rendered) return entry.rendered;
         const lenses = functions.filter((definition) => definition.line > 0 && definition.line <= document.lineCount)
           .map((definition) => new vscode.CodeLens(document.lineAt(definition.line - 1).range, {
-            title: "Try with JSON",
+            title: definition.flask ? "Try route with JSON" : "Try with JSON",
+            tooltip: "Follow sample data locally without starting your app or touching its database.",
             command: "inlinetrace.tryJson",
             arguments: [document.uri, definition.definitionLine, version],
           }));
         for (const target of targets.filter((target) => target.line > 0 && target.line <= document.lineCount)) {
           const range = document.lineAt(target.line - 1).range;
           lenses.push(new vscode.CodeLens(range, {
-            title: target.kind === "request" ? "Trace Request" : "Trace Test",
+            title: target.kind === "request" ? "Run real request…" : "Trace Test",
+            tooltip: target.kind === "request" ? "Run the app's code, including any database reads and writes." : undefined,
             command: "inlinetrace.tracePythonTarget",
             arguments: [document.uri, version, target],
           }));
         }
+        entry.rendered = lenses;
         return lenses;
       } catch {
         if (cache.get(document) === entry) {
@@ -174,7 +163,8 @@ export async function promptRequest(
   for (;;) {
     const unknown = payload.path ? [] : missing(payload.pathParams);
     const choices: (vscode.QuickPickItem & { action: Action })[] = [
-      { label: "Send request", action: "send", description: `${payload.method} ${payload.path || target.path || "registered route"}` },
+      { label: "Send request", action: "send", description: `${payload.method} ${payload.path || target.path || "registered route"}`,
+        detail: "Runs your app. It can read or write the database." },
       { label: "Method", action: "method", description: payload.method },
       { label: "Path override", action: "path", description: payload.path || "Use registered route" },
       { label: "Path parameters", action: "pathParams", description: unknown.length ? `Required: ${unknown.join(", ")}`
@@ -187,7 +177,7 @@ export async function promptRequest(
       choices.unshift(...choices.splice(3, 1));
     }
     const choice = await vscode.window.showQuickPick(choices, {
-      title: `Trace Request · ${target.name}`,
+      title: `Real request · ${target.name}`,
       placeHolder: unknown.length ? `Set ${unknown.join(", ")} or enter a path override` : "Send the request or edit its inputs",
     });
     if (!choice) {

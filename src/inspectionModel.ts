@@ -3,12 +3,12 @@ import path from "node:path";
 import { DataStory, runtimeStory } from "./dataStory";
 import { CallHop, normalizedFilePath, SourceLocation, SqlQuery, TraceRun, TraceSnapshot, TraceStep, ValueTrace } from "./traceStore";
 
-export interface Participant extends SourceLocation {
+interface Participant extends SourceLocation {
   id: string;
   label: string;
 }
 
-export interface InspectorHop extends CallHop {
+interface InspectorHop extends CallHop {
   index: number;
   from: string;
   to: string;
@@ -56,7 +56,7 @@ export function shortPath(file: string, roots: string[]): string {
 
 // Mermaid sequence labels are grammar tokens. Encode punctuation and line separators
 // so values can never add participants, notes, directives, or new messages.
-export function diagramLabel(input: string, limit = 140): string {
+function diagramLabel(input: string, limit = 140): string {
   const compact = input.replace(/\s+/g, " ").replace(/[\u0000-\u001f\u007f]/g, "").trim();
   return Array.from(compact.slice(0, limit) + (compact.length > limit ? "…" : "")).map((char) =>
     /[\p{L}\p{N}_ .,/=+()·→…-]/u.test(char) ? char : `#${char.codePointAt(0)};`).join("");

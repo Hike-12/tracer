@@ -1,0 +1,6 @@
+{
+  "entry": [
+    "tests/inspector.entry.ts",
+    "tests/fixtures/js/{main.ts,common.cjs,crash.js,timeout.ts,values.ts}"
+  ]
+}

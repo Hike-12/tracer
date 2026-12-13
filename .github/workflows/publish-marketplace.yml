@@ -32,6 +32,8 @@ jobs:
           for entry in \
             extension/media/inspector.js extension/runners/sample_trace.py \
             extension/runners/sample_eval.py extension/runners/sample_source.py \
+            extension/runners/flask_routes.py extension/runners/sample_flask.py \
+            extension/runners/python_targets.py \
             extension/runners/shape_trace.py extension/demo/sample.json \
             extension/docs/guide.md extension/docs/images/input.png \
             extension/docs/images/step.png extension/docs/images/result.png \

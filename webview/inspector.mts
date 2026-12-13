@@ -1,9 +1,10 @@
 import type { StoryChange } from "../src/dataStory.js";
 import type { PanelHistory } from "../src/inspectorPanel.js";
 import type { Playback, PlaybackStep } from "../src/playback.js";
-import type { SampleForm } from "../src/sampleCommand.js";
+import type { SampleForm, SampleInput } from "../src/sampleCommand.js";
 import type { JsonValue, SourceLocation, ValueTrace } from "../src/traceStore.js";
 import { decoded } from "../src/traceValues.js";
+import { childPath, findChanges, formatInput, renderJson } from "./json.mjs";
 import "./inspector.css";
 
 type ThemeMode = "auto" | "dark" | "light";
@@ -38,8 +39,15 @@ let watch: string | undefined;
 let valueText = "";
 let copyRequest = 0;
 let sequence: number[] = [];
-let pathLimit = pageSize;
+let pathSteps: number[] = [];
+let pathStart = 0;
 let lastPath = new Map<number, HTMLButtonElement>();
+const stepSearch = check("step-search");
+const stepList = element("step-list");
+const stepToggle = button("step-toggle");
+const searchTerms = new Map<number, string>();
+const folded = new Set<string>();
+let listOpen = splitLayout.matches;
 let historyKey = "";
 let preparedFormId: string | undefined;
 
@@ -89,6 +97,9 @@ function formBusy(value: boolean, showResult = false): void {
   busy = value;
   button("play").disabled = busy;
   button("play-final").disabled = busy;
+  button("use-example").disabled = busy;
+  button("cancel-edit").disabled = busy;
+  button("format-input").disabled = busy || !edit("input-json").value.trim();
   button("play").textContent = busy && !showResult ? "Playing…" : "Play sample";
   button("play-final").textContent = busy && showResult ? "Running…" : "Run to result";
   element("input-form").setAttribute("aria-busy", String(busy));
@@ -96,6 +107,10 @@ function formBusy(value: boolean, showResult = false): void {
 
 function inputHint(): void {
   if (!form) return;
+  if (form.route) {
+    visibleText("input-hint");
+    return;
+  }
   const argument = select("argument").value;
   const required = form.parameters.filter(param => param.required).map(param => param.name);
   visibleText("input-hint", argument || !form.parameters.length ? undefined
@@ -107,11 +122,12 @@ function fillExample(): void {
   if (!form) return;
   const arg = select("argument").value;
   const demo = form.demo;
-  const value = demo && arg === form.parameters[0]?.name ? demo.input : arg ? form.example[arg] : form.example;
+  const value = demo ? demo.input : form.route ? form.route.example ?? {} : arg ? form.example[arg] : form.example;
   edit("input-json").value = JSON.stringify(value ?? null, null, 2);
   if (demo) edit("sample-returns").value = JSON.stringify(demo.returns, null, 2);
   visibleText("form-error");
   edit("input-json").removeAttribute("aria-invalid");
+  button("format-input").disabled = false;
   updateExtraCount();
   const editor = edit("input-json");
   editor.focus();
@@ -120,28 +136,42 @@ function fillExample(): void {
 }
 
 function updateExtraCount(): void {
-  const count = Number(!!edit("sample-returns").value.trim()) + Number(!!edit("set-values").value.trim());
+  const count = Number(!!edit("sample-returns").value.trim()) + Number(!!edit("set-values").value.trim()) +
+    Number(!!edit("route-headers").value.trim());
   visibleText("extra-count", count ? count + " set" : undefined);
 }
 
-function prepareForm(next: SampleForm): void {
+function prepareForm(next: SampleForm, draft?: SampleInput): void {
   const title = element("input-title");
-  title.textContent = next.name;
-  title.title = next.name;
+  const route = next.route;
+  title.textContent = route ? route.path : next.name;
+  title.title = title.textContent;
+  button("cancel-edit").hidden = !draft;
+  element("input-kind").hidden = !!draft;
+  element("input-kind").textContent = route ? "Local Flask sample" : "Try with JSON";
+  button("choose-function").textContent = route ? "Change route" : "Change function";
   source("input-source", next, "form");
+  if (route) button("input-source").textContent = next.name + " · " + locationText(next);
+  element("route-fields").hidden = !route;
+  edit("route-headers").hidden = element("headers-label").hidden = !route;
+  select("route-method").replaceChildren(...(route?.methods ?? []).map(method => new Option(method, method)));
+  select("route-method").value = draft?.route?.method ?? route?.method ?? "";
+  check("route-url").value = draft?.route?.url ?? route?.url ?? "";
+  edit("route-headers").value = draft?.route?.headers ?? "";
+  edit("input-json").placeholder = route ? "Paste the JSON body from Postman. Leave blank for no body." : "Paste JSON or choose Use example.";
+  button("use-example").hidden = !!route && !next.demo && route.example === undefined;
   const available = next.parameters.filter(param => !param.variadic);
   select("argument").replaceChildren(
     new Option("Named arguments", ""),
     ...available.map(param => new Option(param.name, param.name)),
   );
   const solo = next.parameters.length === 1 && available.length === 1;
-  select("argument").value = solo ? available[0].name : "";
-  element("argument-row").hidden = !available.length;
-  edit("input-json").value = "";
-  if (!next.parameters.length) edit("input-json").value = "{}";
-  edit("sample-returns").value = "";
-  edit("set-values").value = "";
-  check("set-line").value = next.watchLine ? String(next.watchLine) : "";
+  select("argument").value = draft ? draft.argument ?? "" : !route && solo ? available[0].name : "";
+  element("argument-row").hidden = !!route || !available.length;
+  edit("input-json").value = draft?.input ?? (!route && !next.parameters.length ? "{}" : "");
+  edit("sample-returns").value = draft?.returns && draft.returns !== "{}" ? draft.returns : "";
+  edit("set-values").value = draft?.setValues?.json ?? "";
+  check("set-line").value = String(draft?.setValues?.line ?? next.watchLine ?? "");
   check("set-line").min = String(next.line + 1);
   check("set-line").max = String(next.endLine);
   details("extras").open = false;
@@ -152,40 +182,72 @@ function prepareForm(next: SampleForm): void {
   visibleText("returns-hint", "Use a call's name and the JSON it should return.");
   formBusy(false);
   inputHint();
-  if (next.demo) fillExample();
+  if (next.demo && !draft) fillExample();
   else updateExtraCount();
 }
 
 function checkJson(text: string, label: string, object = false): string | undefined {
+  if (!text.trim()) return "Enter JSON under " + label + ".";
   try {
     const data: unknown = JSON.parse(text);
     if (object && (data === null || typeof data !== "object" || Array.isArray(data))) return label + " needs a JSON object.";
-  } catch {
-    return "Check the JSON under " + label + ".";
+  } catch (error) {
+    // V8 includes the location in most parse errors. Never echo the payload.
+    const location = error instanceof SyntaxError && /line (\d+) column (\d+)/i.exec(error.message);
+    return "Check the JSON under " + label + (location ? " at line " + location[1] + ", column " + location[2] : "") + ".";
   }
   return undefined;
+}
+
+function formatEditor(): void {
+  const editor = edit("input-json");
+  const error = checkJson(editor.value, "Input JSON");
+  if (error) {
+    visibleText("form-error", error);
+    editor.setAttribute("aria-invalid", "true");
+    editor.focus();
+    return;
+  }
+  const formatted = formatInput(editor.value, editor.maxLength);
+  if (formatted === undefined) {
+    visibleText("form-error", "Indenting this JSON would exceed the input limit. You can still run it as pasted.");
+    return;
+  }
+  editor.value = formatted;
+  editor.removeAttribute("aria-invalid");
+  visibleText("form-error");
+  editor.focus();
+  editor.setSelectionRange(0, 0);
+  editor.scrollTop = 0;
 }
 
 function submit(event: SubmitEvent): void {
   event.preventDefault();
   if (!form || busy) return;
   const input = edit("input-json").value.trim();
+  const method = select("route-method").value;
+  const url = check("route-url").value.trim();
+  const headers = edit("route-headers").value.trim();
   const argument = select("argument").value || undefined;
   const returns = edit("sample-returns").value.trim() || "{}";
   const setJson = edit("set-values").value.trim();
   const setLine = check("set-line").valueAsNumber;
-  const inputError = checkJson(input, "Input JSON", !argument);
+  const urlError = form.route && !url ? "Enter a URL or path." : undefined;
+  const inputError = form.route && !input ? undefined : checkJson(edit("input-json").value, "Input JSON", !argument && !form.route);
+  const headersError = headers ? checkJson(headers, "Headers", true) : undefined;
   const returnsError = checkJson(returns, "Sample returns", true);
   const setError = setJson ? checkJson(setJson, "Set variables", true) ||
     (!Number.isSafeInteger(setLine) ? "Enter the line number for the variables to set." : undefined) : undefined;
-  const error = inputError || returnsError || setError;
+  const error = urlError || inputError || headersError || returnsError || setError;
   visibleText("form-error", error);
   edit("input-json").setAttribute("aria-invalid", String(!!inputError));
   if (error) {
-    if (inputError) edit("input-json").focus();
+    if (urlError) check("route-url").focus();
+    else if (inputError) edit("input-json").focus();
     else {
       details("extras").open = true;
-      if (returnsError) edit("sample-returns").focus();
+      if (headersError) edit("route-headers").focus();
+      else if (returnsError) edit("sample-returns").focus();
       else if (!Number.isSafeInteger(setLine)) check("set-line").focus();
       else edit("set-values").focus();
     }
@@ -193,7 +255,7 @@ function submit(event: SubmitEvent): void {
   }
   const showResult = event.submitter === button("play-final");
   formBusy(true, showResult);
-  send("play-sample", { id: form.id, input, argument, returns, setJson, setLine, showResult });
+  send("play-sample", { id: form.id, input, argument, returns, setJson, setLine, showResult, method, url, headers });
 }
 
 function resultTitle(): string {
@@ -214,26 +276,38 @@ function stepTitle(index: number): string {
   return replay?.steps[index].title ?? "";
 }
 
+function matchesStep(index: number, query: string): boolean {
+  const location = stepLocation(index);
+  if (/^:?\d+$/.test(query)) return location?.line === Number(query.replace(":", ""));
+  if (!searchTerms.has(index)) {
+    const event = replay?.steps[index];
+    searchTerms.set(index, [location && locationText(location), event?.func, stepTitle(index), event?.note,
+      ...Object.keys(event?.values ?? {})].join(" ").toLowerCase());
+  }
+  return searchTerms.get(index)!.includes(query);
+}
+
 function drawPath(): void {
+  const query = stepSearch.value.trim().toLowerCase();
+  pathSteps = query ? sequence.filter(step => matchesStep(step, query)) : sequence;
+  renderPath(query || current === undefined ? 0 : sequence.indexOf(current));
+}
+
+// Keep the visible steps contiguous, even when jumping to the end of a long run.
+// Short traces fit in one list. Longer ones only render the rows around the target.
+function renderPath(around: number): void {
   const list = element("steps");
   lastPath = new Map();
   const content = document.createDocumentFragment();
-  const at = current === undefined ? -1 : sequence.indexOf(current);
-  const shown = new Set(sequence.slice(0, pathLimit).map((_, index) => index));
-  if (at >= pathLimit) {
-    for (let index = Math.max(pathLimit, at - 4); index <= Math.min(sequence.length - 1, at + 4); index++) shown.add(index);
-  }
-  if (sequence.at(-1) === outputStep) shown.add(sequence.length - 1);
-  let last = -1;
-  for (const index of shown) {
-    if (index > last + 1) {
-      const gap = node("li", "…", "path-gap");
-      gap.setAttribute("aria-hidden", "true");
-      content.append(gap);
-    }
-    last = index;
-    const step = sequence[index];
+  const length = pathSteps.length;
+  const size = length <= 2 * pageSize ? length : pageSize;
+  pathStart = Math.max(0, Math.min(around - Math.floor(size / 2), length - size));
+  for (let offset = pathStart; offset < pathStart + size; offset++) {
+    const step = pathSteps[offset];
+    const index = pathSteps === sequence ? offset : sequence.indexOf(step);
     const row = node("li");
+    row.setAttribute("aria-posinset", String(offset + 1));
+    row.setAttribute("aria-setsize", String(length));
     const action = node("button", undefined, "step-link");
     action.type = "button";
     const location = stepLocation(step);
@@ -245,42 +319,57 @@ function drawPath(): void {
     if (location?.line) label.append(node("small", location.file.split(/[\\/]/).at(-1) + ":" + location.line));
     action.append(marker, label);
     action.onclick = () => choose(step, true);
-    action.tabIndex = step === (current ?? sequence[0]) ? 0 : -1;
+    action.tabIndex = -1;
     if (step === current) action.setAttribute("aria-current", "step");
     row.append(action);
     content.append(row);
     lastPath.set(step, action);
   }
+  const active = current === undefined ? undefined : lastPath.get(current);
+  const stop = active ?? lastPath.values().next().value;
+  if (stop) stop.tabIndex = 0;
   list.replaceChildren(content);
-  button("show-more-steps").hidden = shown.size >= sequence.length;
+  element("no-matches").hidden = length > 0 || !stepSearch.value.trim();
+  button("show-earlier-steps").hidden = pathStart === 0;
+  button("show-more-steps").hidden = pathStart + size >= length;
 }
 
 function computeSequence(position?: "first" | "final"): void {
   if (!replay) return;
-  sequence = replay.steps.flatMap((step, index) => check("all-lines").checked || step.kind !== "line" ||
-    step.exception || Object.keys(step.values ?? {}).length || step.removed?.length || step.changes?.length ||
-    (step.note && Object.hasOwn(step, "output")) ? [index] : []);
+  const mode = select("step-filter").value;
+  sequence = [];
+  replay.steps.forEach((step, index) => {
+    const always = step.kind !== "line" || step.exception || (step.note && Object.hasOwn(step, "output"));
+    const changed = step.branch !== undefined || Object.keys(step.values ?? {}).length ||
+      step.removed?.length || step.changes?.length;
+    if (always || mode === "all" || (mode === "changes" && changed)) sequence.push(index);
+  });
   if (replay.input !== undefined) sequence.unshift(inputStep);
   if (replay.state !== "running") sequence.push(outputStep);
   if (position === "final") current = sequence.at(-1);
   else if (position === "first" || current === undefined) current = sequence[0];
   else if (!sequence.includes(current)) current = sequence.find(item => item > current!) ?? sequence.at(-1);
-  details("step-list").hidden = sequence.length < 2;
+  updateList();
   drawPath();
   drawStep();
   if (position) element("step").scrollTop = 0;
   scrollPath();
 }
 
+function updateList(): void {
+  stepToggle.hidden = sequence.length < 2 && !replay?.steps.length;
+  stepList.hidden = stepToggle.hidden || !listOpen;
+  stepToggle.setAttribute("aria-expanded", String(!stepList.hidden));
+  stepToggle.title = stepList.hidden ? "Show steps" : "Hide steps";
+}
+
 function scrollPath(): void {
   const active = current === undefined ? undefined : lastPath.get(current);
-  const list = details("step-list");
-  if (!active || !list.open) return;
-  const scroller = splitLayout.matches ? list : element("path-scroll");
+  if (!active || stepList.hidden) return;
+  const scroller = element("path-scroll");
   const frame = scroller.getBoundingClientRect();
-  const top = splitLayout.matches ? element("path-heading").getBoundingClientRect().bottom : frame.top;
   const row = active.getBoundingClientRect();
-  if (row.top < top) scroller.scrollTop += row.top - top;
+  if (row.top < frame.top) scroller.scrollTop += row.top - frame.top;
   else if (row.bottom > frame.bottom) scroller.scrollTop += row.bottom - frame.bottom;
 }
 
@@ -295,7 +384,10 @@ function choose(step: number | undefined, fromList = false): void {
   const old = current;
   current = step;
   if (old !== undefined) lastPath.get(old)?.removeAttribute("aria-current");
-  if (!lastPath.has(step)) drawPath();
+  if (stepSearch.value || !lastPath.has(step)) {
+    stepSearch.value = "";
+    drawPath();
+  }
   const active = lastPath.get(step);
   if (active) {
     active.setAttribute("aria-current", "step");
@@ -303,17 +395,22 @@ function choose(step: number | undefined, fromList = false): void {
   }
   drawStep();
   element("step").scrollTop = 0;
-  if (fromList && !splitLayout.matches) {
-    details("step-list").open = false;
-    element("step-title").focus({ preventScroll: true });
+  if (!splitLayout.matches) {
+    listOpen = false;
+    updateList();
+    if (fromList) element("step-title").focus({ preventScroll: true });
   } else {
     scrollPath();
   }
+  followStep(step);
+}
+
+function followStep(step: number): void {
   if (stepLocation(step)?.line) openSource(step === inputStep ? "input" : step === outputStep ? "output" : "step",
     step >= 0 ? step : undefined, false);
 }
 
-let lastValues: { frame: number; next: number; raw: Record<string, ValueTrace> } | undefined;
+let lastValues: { frame: number; next: number; raw: Record<string, ValueTrace>; values?: Record<string, JsonValue> } | undefined;
 
 function recordedValues(index: number): { before: Record<string, JsonValue>; values: Record<string, JsonValue> } {
   const steps = replay!.steps;
@@ -325,98 +422,118 @@ function recordedValues(index: number): { before: Record<string, JsonValue>; val
   for (let previous = lastValues.next; previous < index; previous++) {
     const step = steps[previous];
     if (step.callId !== frame) continue;
+    lastValues.values = undefined;
     Object.assign(raw, step.values);
     for (const name of step.removed ?? []) delete raw[name];
   }
-  const before = decoded(raw);
-  Object.assign(raw, steps[index].values);
-  for (const name of steps[index].removed ?? []) delete raw[name];
+  const before = lastValues.values ?? decoded(raw);
+  const delta = steps[index].values;
+  const values = Object.assign(Object.create(null), before, decoded(delta));
+  Object.assign(raw, delta);
+  for (const name of steps[index].removed ?? []) {
+    delete raw[name];
+    delete values[name];
+  }
   lastValues.next = index + 1;
-  return { before, values: decoded(raw) };
+  lastValues.values = values;
+  return { before, values };
 }
 
-function findChanges(before: Record<string, JsonValue>, after: Record<string, JsonValue>, focused?: string): StoryChange[] {
-  const changes: StoryChange[] = [];
-  function compare(old: JsonValue | undefined, value: JsonValue | undefined, key: string): void {
-    if (changes.length >= 12 || old === value) return;
-    if (old === undefined) changes.push({ kind: "added", path: key, value });
-    else if (value === undefined) changes.push({ kind: "removed", path: key, before: old });
-    else if (old && value && typeof old === "object" && typeof value === "object" && Array.isArray(old) === Array.isArray(value)) {
-      const left = old as Record<string, JsonValue>;
-      const right = value as Record<string, JsonValue>;
-      for (const name of new Set([...Object.keys(left), ...Object.keys(right)])) {
-        compare(Object.hasOwn(left, name) ? left[name] : undefined, Object.hasOwn(right, name) ? right[name] : undefined,
-          Array.isArray(old) ? key + "[" + name + "]" : key + "." + name);
-      }
-    } else changes.push({ kind: "changed", path: key, before: old, value });
-  }
-  for (const key of focused ? [focused] : new Set([...Object.keys(before), ...Object.keys(after)])) {
-    compare(Object.hasOwn(before, key) ? before[key] : undefined, Object.hasOwn(after, key) ? after[key] : undefined, key);
-  }
-  return changes;
-}
-
-function drawChanges(changes: StoryChange[], showCollections = false): void {
+function drawChanges(changes: StoryChange[], showCollections = false, area = element("changes")): void {
   const preview = (value: JsonValue) => {
     const raw = JSON.stringify(value);
     return raw.length > 90 ? raw.slice(0, 89) + "…" : raw;
   };
-  const area = element("changes");
   area.hidden = !changes.length;
   if (!changes.length) return;
   const list = node("ul");
   for (const change of changes.slice(0, 12)) {
     const row = node("li");
     const label = change.kind === "added" ? "Added" : change.kind === "removed" ? "Removed" : "Changed";
-    row.append(node("span", label, change.kind), node("code", change.path));
     const values = [change.before, change.value].filter((value): value is JsonValue => value !== undefined &&
       (showCollections || value === null || typeof value !== "object")).map(preview);
-    if (values.length) row.append(node("code", values.join(" → "), "diff-value"));
+    if (change.kind !== "changed" || values.length !== 2) row.append(node("span", label, change.kind));
+    const path = area.id === "result-changes" ? change.path.replace(/^result\./, "") : change.path;
+    row.append(node("code", path, "diff-path"));
+    if (values.length) {
+      const value = node("code", undefined, "diff-value");
+      if (values.length === 2) value.append(node("span", values[0], "before"), " → ");
+      value.append(values.at(-1)!);
+      row.append(value);
+    }
     list.append(row);
   }
-  area.replaceChildren(node("h3", "What changed"), list);
+  if (area.id === "changes" && changes.length > 2) {
+    const details = node("details");
+    details.append(node("summary", changes.length > 12 ? "More than 12 changes" : changes.length + " changes"), list);
+    area.replaceChildren(details);
+  } else area.replaceChildren(list);
+  if (changes.length > 12) area.append(node("p", "Showing the first 12 changes.", "muted"));
 }
 
-function json(pre: HTMLElement, value: JsonValue): string {
-  const text = JSON.stringify(value, null, 2);
-  const tokens = /("(?:[^"\\]|\\.)*")(\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
-  const content = document.createDocumentFragment();
-  let position = 0;
-  // Large values stay plain so copying and scrolling are still immediate.
-  if (text.length <= 10_000) {
-    for (const match of text.matchAll(tokens)) {
-      content.append(text.slice(position, match.index), node("span", match[0], match[2] ? "json-key" :
-        match[1] ? "json-string" : "json-literal"));
-      position = match.index + match[0].length;
-    }
+function drawComparison(run: Playback): StoryChange[] {
+  const old = run.previous;
+  if (!old || run.output === undefined) return [];
+  const changes = findChanges({ result: old.output }, { result: run.output });
+  if (old.status !== run.status) changes.unshift({ kind: "changed", path: "HTTP status",
+    before: old.status, value: run.status });
+  const index = old.firstBranch;
+  const branch = button("changed-branch");
+  branch.hidden = index === undefined;
+  if (index !== undefined) {
+    branch.textContent = "First different condition · " + locationText(run.steps[index]);
+    branch.onclick = () => {
+      if (!sequence.includes(index)) {
+        select("step-filter").value = "changes";
+        computeSequence();
+      }
+      choose(index, true);
+    };
   }
-  content.append(text.slice(position));
-  pre.replaceChildren(content);
-  return text;
+  if (!changes.length && index === undefined) return [];
+  const comparison = details("comparison");
+  comparison.hidden = false;
+  element("comparison-title").textContent = changes.length ? "Changes from the previous run" : "Same result, different path";
+  drawChanges(changes, true, element("result-changes"));
+  return changes;
 }
 
-function drawValue(value?: JsonValue, text?: string): void {
+function copyLabel(label: string): void {
+  element("copy-label").textContent = label;
+  button("copy-value").setAttribute("aria-label", label);
+  button("copy-value").toggleAttribute("data-copied", label === "Copied");
+}
+
+function drawValue(value?: JsonValue, text?: string, path = "", changes?: StoryChange[]): void {
   copyRequest++;
   element("values").hidden = value === undefined && text === undefined;
   const copy = button("copy-value");
   copy.dataset.label = text === undefined ? "Copy JSON" : "Copy";
-  copy.textContent = copy.dataset.label;
+  copyLabel(copy.dataset.label);
   if (text !== undefined) {
     element("value").textContent = text || "(empty)";
     valueText = text;
-  } else valueText = value === undefined ? "" : json(element("value"), value);
+  } else if (value === undefined) {
+    element("value").replaceChildren();
+    valueText = "";
+  } else valueText = renderJson(element("value"), value, path, changes, folded);
   copy.disabled = valueText.length > 128_000;
-  copy.title = copy.disabled ? "This value is too large to copy. Use Export trace under More." : "";
+  copy.title = copy.disabled ? "This value is too large to copy. Use Export trace under More." : copy.dataset.label;
 }
 
-function drawJsonFields(value: JsonValue | undefined): void {
-  drawValue(value);
+function drawJsonFields(value: JsonValue | undefined, changes?: StoryChange[]): void {
+  const root = current === outputStep ? "result" : "@input";
+  drawValue(value, undefined, root, changes);
   if (value === null || typeof value !== "object" || Array.isArray(value) || !Object.keys(value).length) return;
   const picker = select("value-select");
   picker.replaceChildren(new Option("All JSON", allValues), ...Object.keys(value).map(name => new Option(name, "." + name)));
   picker.value = allValues;
   picker.hidden = false;
-  picker.onchange = () => drawValue(picker.value === allValues ? value : value[picker.value.slice(1)]);
+  picker.onchange = () => {
+    const field = picker.value.slice(1);
+    if (picker.value === allValues) drawValue(value, undefined, root, changes);
+    else drawValue(value[field], undefined, childPath(root, field, false), changes);
+  };
 }
 
 function drawLine(step: PlaybackStep, index: number): void {
@@ -427,6 +544,11 @@ function drawLine(step: PlaybackStep, index: number): void {
   }
   const { before, values } = recordedValues(index);
   const names = Object.keys(values);
+  if (index === 0 && replay?.route && !names.length && step.kind === "call") {
+    element("value-label").textContent = "Request";
+    drawJsonFields(replay.input);
+    return;
+  }
   const changed = Object.keys(step.values ?? {});
   const picker = select("value-select");
   const output = step.output ?? (Object.hasOwn(step, "output") ? null : undefined);
@@ -441,12 +563,15 @@ function drawLine(step: PlaybackStep, index: number): void {
   function show(choice: string): void {
     element("value-label").textContent = choice === returnValue ? step.kind === "return" ? "Returned" : "Sample return" : "Values";
     const selected = choice === allValues ? names.length ? values : undefined : choice === returnValue ? returned : values[choice];
-    drawValue(selected);
     const focused = choice.startsWith("@") ? undefined : choice;
-    drawChanges(findChanges(before, values, focused));
+    const changes = step.kind === "call" || choice === returnValue ? [] : findChanges(before, values, focused);
+    const newVariable = changes.length === 1 && changes[0].kind === "added" && changes[0].path === focused;
+    drawValue(selected, undefined, focused, newVariable ? undefined : changes);
+    drawChanges(newVariable ? [] : changes);
   }
   picker.onchange = () => {
     watch = picker.value === returnValue ? undefined : picker.value;
+    visibleText("step-message");
     show(picker.value);
   };
   show(choice);
@@ -476,16 +601,22 @@ function drawStep(): void {
   allowNav("back", at > 0);
   allowNav("next", at >= 0 && at < sequence.length - 1);
   allowNav("final", sequence.includes(outputStep) && index !== outputStep);
+  const canRetry = index === outputStep && !replay?.issue?.call;
+  button("edit-input").classList.toggle("primary", canRetry);
+  button("edit-input").classList.toggle("secondary", !canRetry);
   const startsWithInput = Number(sequence[0] === inputStep);
   const endsWithResult = Number(sequence.at(-1) === outputStep);
   const count = sequence.length - startsWithInput - endsWithResult;
-  visibleText("position", index !== undefined && index >= 0 ? (at + 1 - startsWithInput) + " of " + count : undefined);
+  visibleText("position", index !== undefined && index >= 0 ? (at + 1 - startsWithInput) + " / " + count
+    : count > 0 ? String(count) : undefined);
   const progress = element<HTMLProgressElement>("progress");
   progress.max = Math.max(sequence.length, 1);
   progress.value = at + 1;
   progress.hidden = sequence.length < 2;
   select("value-select").hidden = true;
   details("recorded-value").hidden = true;
+  details("comparison").hidden = true;
+  visibleText("step-function");
   button("supply-return").hidden = true;
   element("value-label").textContent = "Values";
   visibleText("step-message");
@@ -511,10 +642,10 @@ function drawStep(): void {
     showProblem(issue || (canSupply ? "Add a sample return to keep going." : undefined));
     button("supply-return").hidden = !canSupply;
     if (replay.outputText !== undefined) drawValue(undefined, replay.outputText);
-    else drawJsonFields(replay.output);
+    else drawJsonFields(replay.output, drawComparison(replay));
     if (replay.observed !== undefined) {
       details("recorded-value").hidden = false;
-      json(element("observed"), replay.observed);
+      renderJson(element("observed"), replay.observed);
     }
     if (replay.output === undefined && replay.outputText === undefined && !issue) {
       visibleText("step-message", replay.kind === "example" ? "No example for this line." :
@@ -522,6 +653,7 @@ function drawStep(): void {
     }
     return;
   }
+  if (replay.steps[index].kind === "line") visibleText("step-function", replay.steps[index].func);
   drawLine(replay.steps[index], index);
 }
 
@@ -552,11 +684,16 @@ function drawTechnical(): void {
 function drawRun(includePackages: boolean, position?: "first" | "final"): void {
   if (!replay) return;
   const kinds = { sample: "JSON sample", request: "Request", test: "Test", file: "File run", example: "Code example" };
-  element("run-kind").textContent = kinds[replay.kind];
+  element("run-kind").textContent = replay.route ? "Local Flask sample" : kinds[replay.kind];
+  const files = new Set(replay.steps.map(step => step.file)).size;
+  visibleText("file-count", files > 1 ? files + " files" : undefined);
+  element("step-query").hidden = replay.steps.length <= pageSize;
+  if (element("step-query").hidden) stepSearch.value = "";
   const status = replay.status ? "HTTP " + replay.status : replay.state === "running" ? "Running" :
     replay.state === "timeout" ? "Timed out" : replay.state === "error" ? "Stopped" : "";
   visibleText("run-status", status);
-  element("run-status").className = replay.state === "error" ? "error" : "muted";
+  element("run-status").className = replay.state === "error" || replay.state === "timeout" || (replay.status ?? 0) >= 400
+    ? "error" : replay.status && replay.status < 300 ? "success" : "muted";
   const title = element("run-title");
   title.textContent = replay.title;
   title.title = replay.title;
@@ -565,7 +702,9 @@ function drawRun(includePackages: boolean, position?: "first" | "final"): void {
   button("copy-diagram").hidden = !replay.steps.length;
   element("scope-label").hidden = !replay.packageCapture;
   check("scope").checked = includePackages;
-  element("all-lines-label").hidden = !replay.steps.length || replay.kind === "example" || !!replay.byFile;
+  select("step-filter").hidden = !replay.steps.length || replay.kind === "example" || !!replay.byFile;
+  select("step-filter").querySelector<HTMLOptionElement>('[value="calls"]')!.disabled =
+    !replay.steps.some(step => step.kind === "call");
   element("run-notes").replaceChildren(...replay.notes.map(note => node("li", note)));
   drawTechnical();
   computeSequence(position);
@@ -577,7 +716,7 @@ function history(saved?: PanelHistory): void {
   const name = { stopped: "Record requests", starting: "Starting…", on: "Recording requests", off: "Recording paused" };
   const short = { stopped: "Record", starting: "Starting…", on: "Recording", off: "Paused" };
   const action = { stopped: "Start recording", starting: "Starting…", on: "Pause recording", off: "Resume recording" };
-  const help = { stopped: "Use your usual local server command, then send a request.",
+  const help = { stopped: "This starts the real app. Requests can read and write to your database.",
     starting: "Waiting for the server command.", on: "Send a request and open it under Runs.", off: "The server can keep running." };
   const record = element("record-label");
   record.querySelector(".record-full")!.textContent = name[saved.state];
@@ -595,7 +734,7 @@ function history(saved?: PanelHistory): void {
   const runsCount = element("runs-count");
   runsCount.textContent = saved.runs.length ? String(saved.runs.length) : "";
   runsCount.hidden = !saved.runs.length;
-  const key = JSON.stringify([replay?.id, saved.runs.map(run => run.id)]);
+  const key = JSON.stringify([replay?.id, saved.runs]);
   if (historyKey === key) return;
   historyKey = key;
   const list = element("run-list");
@@ -640,15 +779,18 @@ document.addEventListener("keydown", event => {
   closeMenu(menu);
 });
 
-const actions = { "try-function": "pick-function", "choose-function": "pick-function", "try-demo": "demo", guide: "guide",
+const actions = { "try-function": "pick-function", "new-function": "pick-function", "find-route": "find-route",
+  "new-route": "find-route", "try-demo": "demo", guide: "guide",
   "clear-runs": "clear-runs", record: "toggle-live", terminal: "terminal", "server-command": "server-command",
-  "edit-input": "edit-input", export: "export", "copy-diagram": "copy-diagram" };
+  "edit-input": "edit-input", "cancel-edit": "cancel-edit", export: "export", "copy-diagram": "copy-diagram" };
 for (const [id, message] of Object.entries(actions)) button(id).onclick = () => {
   const menu = button(id).closest<HTMLDetailsElement>(".menu");
   if (menu && id !== "record") closeMenu(menu);
   send(message);
 };
 const inputForm = element<HTMLFormElement>("input-form");
+element("play-shortcut").textContent = (/Mac/i.test(navigator.platform) ? "⌘" : "Ctrl") + " + Enter to play";
+button("choose-function").onclick = () => send(form?.route ? "find-route" : "pick-function");
 inputForm.onsubmit = submit;
 inputForm.onkeydown = event => {
   if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && event.target instanceof HTMLTextAreaElement) {
@@ -657,6 +799,7 @@ inputForm.onkeydown = event => {
   }
 };
 edit("input-json").oninput = () => {
+  button("format-input").disabled = busy || !edit("input-json").value.trim();
   if (edit("input-json").getAttribute("aria-invalid") === "true") {
     edit("input-json").removeAttribute("aria-invalid");
     visibleText("form-error");
@@ -664,40 +807,79 @@ edit("input-json").oninput = () => {
 };
 select("argument").onchange = inputHint;
 button("use-example").onclick = fillExample;
+button("format-input").onclick = formatEditor;
 edit("sample-returns").oninput = updateExtraCount;
+edit("route-headers").oninput = updateExtraCount;
 edit("set-values").oninput = updateExtraCount;
 button("copy-value").onclick = () => send("copy-value", { text: valueText, request: ++copyRequest });
 check("scope").onchange = () => send("scope", { value: check("scope").checked });
-check("all-lines").onchange = () => computeSequence();
+select("step-filter").onchange = () => computeSequence();
+stepSearch.oninput = () => {
+  drawPath();
+  element("path-scroll").scrollTop = 0;
+};
+stepSearch.onkeydown = event => {
+  const first = lastPath.values().next().value;
+  if (!first) return;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    first.click();
+    if (splitLayout.matches) element("step-title").focus({ preventScroll: true });
+  } else if (event.key === "ArrowDown") {
+    event.preventDefault();
+    first.focus();
+  }
+};
 button("back").onclick = () => choose(sequence[sequence.indexOf(current!) - 1]);
 button("next").onclick = () => { if (current !== undefined) choose(sequence[sequence.indexOf(current) + 1]); };
 button("final").onclick = () => choose(outputStep);
-button("show-more-steps").onclick = () => {
-  const firstNew = sequence[pathLimit];
-  pathLimit += pageSize;
-  drawPath();
-  const row = lastPath.get(firstNew);
-  if (row) {
-    makeStepTabStop(row);
-    row.focus();
-  }
-};
+function focusPath(index: number): void {
+  if (index < 0 || index >= pathSteps.length) return;
+  const step = pathSteps[index];
+  if (!lastPath.has(step)) renderPath(index);
+  const row = lastPath.get(step)!;
+  makeStepTabStop(row);
+  row.focus();
+}
+button("show-earlier-steps").onclick = () => focusPath(pathStart - 1);
+button("show-more-steps").onclick = () => focusPath(pathStart + lastPath.size);
 element("steps").onkeydown = event => {
-  const items = [...lastPath.values()];
-  const from = items.indexOf(event.target as HTMLButtonElement);
-  if (from < 0) return;
-  const to = event.key === "ArrowDown" ? Math.min(from + 1, items.length - 1)
-    : event.key === "ArrowUp" ? Math.max(from - 1, 0)
+  const offset = [...lastPath.values()].indexOf(event.target as HTMLButtonElement);
+  if (offset < 0) return;
+  const from = pathStart + offset;
+  const to = event.key === "ArrowDown" ? from + 1
+    : event.key === "ArrowUp" ? from - 1
     : event.key === "Home" ? 0
-    : event.key === "End" ? items.length - 1 : undefined;
+    : event.key === "End" ? pathSteps.length - 1 : undefined;
   if (to === undefined) return;
   event.preventDefault();
-  makeStepTabStop(items[to]);
-  items[to].focus();
+  focusPath(to);
 };
-details("step-list").open = splitLayout.matches;
-details("step-list").addEventListener("toggle", scrollPath);
-splitLayout.addEventListener("change", () => { details("step-list").open = splitLayout.matches; });
+stepToggle.onclick = () => {
+  listOpen = !listOpen;
+  updateList();
+  scrollPath();
+};
+splitLayout.addEventListener("change", () => {
+  listOpen = splitLayout.matches;
+  updateList();
+  scrollPath();
+});
+document.addEventListener("keydown", event => {
+  if (!replay || showingInput || current === undefined || event.defaultPrevented || event.altKey ||
+      event.ctrlKey || event.metaKey || event.shiftKey || menus.some(menu => menu.open)) return;
+  if (event.target instanceof Element && event.target.closest("input, select, textarea, [contenteditable], pre")) return;
+  if (!window.getSelection()?.isCollapsed) return;
+  const next = event.key === "ArrowLeft" ? sequence[sequence.indexOf(current) - 1]
+    : event.key === "ArrowRight" ? sequence[sequence.indexOf(current) + 1]
+    : event.key === "Home" ? sequence[0] : event.key === "End" ? sequence.at(-1) : undefined;
+  if (next === undefined) return;
+  event.preventDefault();
+  const fromRow = event.target instanceof Element && event.target.closest("#steps");
+  choose(next);
+  if (fromRow && !stepList.hidden) lastPath.get(next)?.focus({ preventScroll: true });
+  else if (fromRow) element("step-title").focus({ preventScroll: true });
+});
 let replacement: string | undefined;
 button("supply-return").onclick = () => {
   replacement = replay?.issue?.call;
@@ -721,8 +903,8 @@ window.addEventListener("message", ({ data }) => {
   if (data?.type === "value-copied") {
     if (data.request !== copyRequest) return;
     const copy = button("copy-value");
-    copy.textContent = "Copied";
-    window.setTimeout(() => { if (copyRequest === data.request) copy.textContent = copy.dataset.label ?? "Copy JSON"; }, 1400);
+    copyLabel("Copied");
+    window.setTimeout(() => { if (copyRequest === data.request) copyLabel(copy.dataset.label ?? "Copy JSON"); }, 1400);
     return;
   }
   if (data?.type !== "snapshot") return;
@@ -733,15 +915,18 @@ window.addEventListener("message", ({ data }) => {
   form = data.form;
   const newRun = replay?.id !== data.replay?.id;
   lastValues = undefined;
-  replay = data.replay;
+  searchTerms.clear();
+  // Retain the selection, folds and scroll positions while a sample is being edited.
+  if (!showingInput || replay?.id !== data.draft?.run) replay = data.replay;
   element("home").hidden = showingInput || !!replay;
   element("input").hidden = !showingInput;
   element("replay").hidden = showingInput || !replay;
   visibleText("notice");
   if (showingInput && form) {
-    if (preparedFormId !== form.id) {
-      preparedFormId = form.id;
-      prepareForm(form);
+    const key = data.draft?.run ?? form.id;
+    if (!oldInput || preparedFormId !== key) {
+      preparedFormId = key;
+      prepareForm(form, data.draft?.input);
     }
     if (!oldInput) {
       formBusy(false);
@@ -771,11 +956,16 @@ window.addEventListener("message", ({ data }) => {
     if (newRun) {
       current = undefined;
       watch = form?.watch;
-      pathLimit = pageSize;
-      check("all-lines").checked = false;
-      details("step-list").open = splitLayout.matches;
+      folded.clear();
+      stepSearch.value = "";
+      select("step-filter").value = "changes";
+      details("comparison").open = false;
+      listOpen = splitLayout.matches;
     }
-    if (replay) {
+    if (replay && oldInput && !newRun && !data.position && !played) {
+      button("edit-input").focus({ preventScroll: true });
+      if (current !== undefined) followStep(current);
+    } else if (replay) {
       drawRun(data.includePackages, data.position);
       if (played) {
         const target = button("next").getAttribute("aria-disabled") === "false" ? button("next") : element("step-title");

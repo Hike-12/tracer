@@ -11,6 +11,18 @@ const { test } = require("node:test");
 const runners = path.resolve(__dirname, "../runners");
 const python = process.env.INLINETRACE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
 
+function simulate(root, file, options, env = {}) {
+  const result = spawnSync(python, ["-I", "-S", "-B", "-X", "utf8", path.join(runners, "sample_trace.py")], {
+    cwd: root, encoding: "utf8", env: { ...process.env, ...env }, timeout: 8000,
+    input: JSON.stringify({ roots: [root], file: path.join(root, file), line: 1, ...options }),
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  const trace = JSON.parse(result.stdout);
+  assert.equal(trace.outcome, "completed", trace.sample.issue?.message);
+  return trace.sample;
+}
+
 async function availablePort() {
   const listener = net.createServer().listen(0, "127.0.0.1");
   await once(listener, "listening");
@@ -148,6 +160,12 @@ test("A Python launcher script can call uvicorn.run without declaring its framew
 });
 
 test("Flask live capture records a real blueprint PATCH across files", async (t) => {
+  const simulated = simulate(path.join(__dirname, "fixtures/flask"), "views.py", {
+    name: "update", input: '{"bonus":3}', route: {
+      path: "/v1/widgets/<int:widget_id>", url: "/v1/widgets/19?tag=live",
+      method: "PATCH", headers: '{"X-Fixture":"live"}',
+    },
+  });
   const server = await launch(t, "flask", (port) =>
     ["-m", "flask", "--app", "app:create_app()", "run", "--port", String(port)]);
   const response = await server.request("/v1/widgets/19?tag=live", { method: "PATCH",
@@ -155,7 +173,10 @@ test("Flask live capture records a real blueprint PATCH across files", async (t)
   assert.equal(response.status, 200);
   const [trace] = await server.wait(1);
   order(trace, ["update", "get_value", "lookup"]);
-  assert.deepEqual(JSON.parse(trace.result.bodyPreview), await response.json());
+  const body = await response.json();
+  assert.deepEqual(JSON.parse(trace.result.bodyPreview), body);
+  assert.equal(simulated.route.status, response.status);
+  assert.deepEqual(simulated.output, body);
   assert(trace.steps.some((step) => step.kind === "return" && step.func === "lookup"));
   assert.equal((await server.request("/missing-route")).status, 404);
   const missing = (await server.wait(2)).find(record => record.result.status === 404);
@@ -195,15 +216,13 @@ test("Both Flask demo launchers run under Uvicorn and the JSON sample matches th
   const database = path.join(folder, "quotes.sqlite3");
   t.after(() => fs.rm(folder, { recursive: true, force: true }));
   const env = { INLINETRACE_DEMO_DB: database };
-  const sample = spawnSync(python, ["-I", "-S", "-B", path.join(runners, "sample_trace.py")], {
-    cwd: root, encoding: "utf8", env: { ...process.env, ...env }, timeout: 8000,
-    input: JSON.stringify({ file: path.join(root, "shop/pipeline.py"), roots: [root], line: 10,
-      argument: "cart", input: JSON.stringify(scenario.input), returns: JSON.stringify(scenario.returns) }),
-  });
-  assert.ifError(sample.error);
-  assert.equal(sample.status, 0, sample.stderr);
-  const simulated = JSON.parse(sample.stdout);
-  assert.equal(simulated.outcome, "completed");
+  const options = { input: JSON.stringify(scenario.input), returns: JSON.stringify(scenario.returns) };
+  const fromFunction = simulate(root, "shop/pipeline.py", { ...options, name: "build_quote", argument: "cart" }, env);
+  const route = { path: "/quotes", url: "/quotes", method: "POST" };
+  const valid = simulate(root, "shop/routes.py", { ...options, name: "quote", route }, env);
+  const invalidBody = JSON.stringify({ ...scenario.input, items: [] });
+  const invalid = simulate(root, "shop/routes.py", { name: "quote", route, input: invalidBody }, env);
+  assert.deepEqual(valid.output, fromFunction.output);
   await assert.rejects(fs.stat(database), { code: "ENOENT" });
 
   // Both entry scripts are exercised through the same environment the tracing terminal supplies.
@@ -213,7 +232,8 @@ test("Both Flask demo launchers run under Uvicorn and the JSON sample matches th
   const response = await shop.request("/quotes", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(scenario.input) });
   assert.equal(response.status, 201);
-  assert.deepEqual(await response.json(), simulated.sample.output);
+  assert.equal(valid.route.status, response.status);
+  assert.deepEqual(await response.json(), valid.output);
   assert(await fs.stat(database));
   const review = await staff.request("/quotes/1");
   assert.equal(review.status, 200);
@@ -224,4 +244,10 @@ test("Both Flask demo launchers run under Uvicorn and the JSON sample matches th
   order(staffRequest, ["review", "review_quote", "load_quote", "staff_summary"]);
   assert(request.queryCount > 0 && staffRequest.queryCount > 0);
   assert.deepEqual(request.requestSample, scenario.input);
+  const rejected = await shop.request("/quotes", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: invalidBody,
+  });
+  assert.equal(rejected.status, 422);
+  assert.equal(invalid.route.status, rejected.status);
+  assert.deepEqual(await rejected.json(), invalid.output);
 });

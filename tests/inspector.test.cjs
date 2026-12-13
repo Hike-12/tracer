@@ -1,26 +1,11 @@
 const assert = require("node:assert/strict");
-const { buildSync } = require("esbuild");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const { Script } = require("node:vm");
+const { loadInspector } = require("./loadInspector.cjs");
 
 const root = path.resolve(__dirname, "..");
-
-function loadInspector(vscode = {}, home) {
-  const source = buildSync({
-    stdin: { contents: 'export * from "./src/exportLogs"; export * from "./src/inspectionModel"; export * from "./src/dataStory"; export * from "./src/ghostText"; export * from "./src/traceStore"; export * from "./src/serverCommand"; export * from "./src/liveRequests"; export * from "./src/inspectorPanel"; export * from "./src/playback";', resolveDir: root },
-    write: false, bundle: true, platform: "node", external: ["vscode"],
-  }).outputFiles[0].text;
-  const module = { exports: {} };
-  new Script(`(function(require, module, exports) { ${source}\n})`).runInThisContext()((name) => {
-    if (name === "vscode") return vscode;
-    if (name === "node:os" && home) return { ...os, homedir: () => home };
-    return require(name);
-  }, module, module.exports);
-  return module.exports;
-}
 
 const app = path.join(root, "src", "app.py");
 const repo = path.join(root, "src", "repo.py");
@@ -43,6 +28,136 @@ const fixture = {
     { file: app, line: 8, func: "submit" }, { file: repo, line: 4, func: "fetch" },
   ], locals: { SECRET: hiddenValue } },
 };
+
+test("The sample panel uses bundled assets and blocks network connections and form submissions", () => {
+  const { inspectorHtml } = loadInspector();
+  const html = inspectorHtml("media/inspector.js", "media/inspector.css", "vscode-resource:", "test-nonce", "media/activity.svg");
+  assert.match(html, /default-src 'none'/);
+  assert.match(html, /script-src 'nonce-test-nonce'/);
+  assert.match(html, /connect-src 'none'/);
+  assert.match(html, /form-action 'none'/);
+  assert.match(html, /base-uri 'none'/);
+  assert.deepEqual([...html.matchAll(/(?:href|src)="([^"]+)"/g)].map(match => match[1]).sort(),
+    ["media/activity.svg", "media/inspector.css", "media/inspector.js"]);
+  assert.match(html, /<script nonce="test-nonce" src="media\/inspector\.js"><\/script>/);
+});
+
+test("Format indents pasted JSON without rewriting IDs, duplicate keys, escapes or numbers", () => {
+  const { formatInput } = loadInspector();
+  const input = ' {"id":9007199254740993,"id":1.20e+03, "data":["\\u2764 \\"{},:\\"","😀",{},[]]} ';
+  const expected = [
+    "{",
+    '  "id": 9007199254740993,',
+    '  "id": 1.20e+03,',
+    '  "data": [',
+    '    "\\u2764 \\"{},:\\"",',
+    '    "😀",',
+    '    {},',
+    '    []',
+    "  ]",
+    "}",
+  ].join("\n");
+  assert.equal(formatInput(input, expected.length), expected);
+  assert.equal(formatInput(expected, 64_000), expected);
+  assert.equal(formatInput(input, expected.length - 1), undefined);
+  assert.equal(formatInput("[".repeat(1_000) + "]".repeat(1_000), 64_000), undefined);
+  assert.throws(() => formatInput('{"id":}', 64_000), SyntaxError);
+});
+
+test("JSON highlights distinguish nested fields, array items and keys containing dots or brackets", () => {
+  const { findChanges } = loadInspector();
+  const before = { cart: { lines: [{ qty: 3 }], "lines[0]": null, "a.b": 7 }, other: 5 };
+  const after = { cart: { lines: [{ qty: 4 }], "lines[0]": 0, a: { b: 7 } }, other: 6 };
+  assert.deepEqual(findChanges(before, after, "cart"), [
+    { kind: "changed", path: "cart.lines[0].qty", before: 3, value: 4 },
+    { kind: "changed", path: 'cart["lines[0]"]', before: null, value: 0 },
+    { kind: "removed", path: 'cart["a.b"]', before: 7 },
+    { kind: "added", path: "cart.a", value: { b: 7 } },
+  ]);
+  assert.deepEqual(findChanges({}, JSON.parse('{"__proto__":true,"constructor":null}')), [
+    { kind: "added", path: "__proto__", value: true },
+    { kind: "added", path: "constructor", value: null },
+  ]);
+  assert.equal(findChanges({ list: [] }, { list: Array(1_000).fill(2) }).length, 13);
+});
+
+test("The real request prompt warns about database access before sending and can be cancelled", async () => {
+  let warning;
+  const { promptRequest } = loadInspector({ window: {
+    showQuickPick: async choices => {
+      warning = choices.find(item => item.action === "send").detail;
+      return undefined;
+    },
+  } });
+  const request = await promptRequest({ get: () => undefined }, app, {
+    name: "submit", path: "/orders", methods: ["POST"],
+  });
+  assert.match(warning, /read or write the database/);
+  assert.equal(request, undefined);
+});
+
+test("Route search matches a Postman URL by method and prefers literal and typed routes", () => {
+  const { routeSearch, exampleUrl } = loadInspector();
+  const view = { file: app, name: "lookup", line: 75, methods: ["GET", "POST"] };
+  const find = routeSearch([
+    { ...view, path: "/items/<path:name>" },
+    { ...view, path: "/items/<item>" },
+    { ...view, path: "/items/<int:id>", name: "by_id" },
+    { ...view, path: "/items/<uuid:ref>" },
+    { ...view, path: "/items/new", methods: ["POST"] },
+    { ...view, path: "/v1.1/item+sale" },
+  ], file => path.basename(file));
+  const exact = find("POST https://internship.invalid/items/new?state=a+b#tab")[0];
+  assert.equal(exact.route.path, "/items/new");
+  assert.equal(exact.route.url, "/items/new?state=a+b");
+  assert.equal(exact.route.method, "POST");
+  const byId = find("GET {{api}}/items/%34%32?tag=a&tag=b");
+  assert.equal(byId[0].route.name, "by_id");
+  assert.equal(byId[0].route.url, "/items/%34%32?tag=a&tag=b");
+  assert(!byId.some(item => item.route.path.includes("uuid")));
+  assert.equal(find("/items/abc/def")[0].route.path, "/items/<path:name>");
+  assert.equal(find("post by_id")[0].route.name, "by_id");
+  assert.equal(find("app.py:75").length, 6);
+  assert.equal(find("/v1x1/item+sale").length, 0);
+  assert.equal(find("DELETE /items/1").length, 0);
+  assert.equal(exampleUrl("/a/<int:id>/<string:label>/<float:cost>"), "/a/1/example/1.0");
+});
+
+test("Changing the same sample compares the response and identifies the first differing condition", () => {
+  const { compareSamples } = loadInspector();
+  const source = { func: "order", line: 22, file: app };
+  const step = { ...source, kind: "line", callId: 1, branch: true };
+  const previous = { source, kind: "sample", status: 201, input: { privateData: true }, output: { total: 45 },
+    steps: [step, { ...step, line: 23 }, { ...step, line: 24 }] };
+  const next = { ...previous, status: 422, output: null, steps: [step, { ...step, line: 23, branch: false }] };
+  assert.deepEqual(compareSamples(previous, next), { output: { total: 45 }, status: 201, firstBranch: 1 });
+  assert.equal(compareSamples(previous, { ...next, source: { ...source, file: repo } }), undefined);
+  assert.equal(compareSamples(previous, { ...next, output: undefined }), undefined);
+  assert.equal(compareSamples(previous, { ...next, kind: "request" }), undefined);
+});
+
+test("The local reader recovers after a failed launch and cancellation and serializes overlapping samples", { timeout: 30000 }, async t => {
+  let executable = path.join(root, "missing-python");
+  const { SampleReader } = loadInspector({ extensions: { getExtension: () => ({
+    activate: async () => ({ getEnvironment: async () => ({ execInfo: { run: { executable } } }) }),
+  }) } });
+  const folder = path.join(root, "demo");
+  const uri = { fsPath: path.join(folder, "shop", "routes.py") };
+  const reader = new SampleReader(path.join(root, "runners", "sample_trace.py"));
+  t.after(() => reader.dispose());
+  const read = (line, signal) => reader.read(uri, [folder], { action: "describe", line }, signal);
+  await assert.rejects(read(11), /interpreter/);
+  executable = process.env.INLINETRACE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
+  const controller = new AbortController();
+  const cancelled = read(11, controller.signal);
+  setImmediate(() => controller.abort());
+  await assert.rejects(cancelled, /cancelled/);
+  const [post, get] = await Promise.all([read(11), read(19)]);
+  assert.equal(post.target.name, "quote");
+  assert.equal(get.target.name, "review");
+  reader.dispose();
+  await assert.rejects(read(11), /cancelled/);
+});
 
 test("Launcher preserves a quoted interpreter path and rejects shell syntax outside quotes", () => {
   const { serverCommand } = loadInspector();
@@ -283,6 +398,46 @@ test("Playback preserves source positions, terminal null, and the order of line 
   assert.deepEqual(playback.end, target);
 });
 
+test("Cancelling an edit restores the same playback without running code or changing the saved input", () => {
+  const messages = [];
+  let receive;
+  const panel = { onDidDispose() {}, reveal() {}, webview: {
+    asWebviewUri: file => file, onDidReceiveMessage: fn => { receive = fn; return { dispose() {} }; },
+    postMessage: msg => messages.push(msg),
+  } };
+  const { InspectorPanel, TraceStore } = loadInspector({
+    window: { createWebviewPanel: () => panel }, ViewColumn: { Beside: 2 }, Uri: { joinPath: path.join },
+  });
+  const store = new TraceStore();
+  const inspector = new InspectorPanel(root, store, { view: { history: [] } }, {
+    highlightSample() {}, play: () => assert.fail("Cancel ran a sample"),
+  });
+  const form = { id: "test", name: "quote", parameters: [], file: app, line: 8 };
+  const input = { input: '{"qty": 2}', returns: "{}" };
+  inspector.showInput(form);
+  receive({ type: "ready" });
+  store.begin(run);
+  store.replace({ outcome: "completed", files: {}, sample: {
+    input: { qty: 2 }, output: 14, sources: {}, steps: [], notes: [],
+  } }, new Set());
+  inspector.showSampleRun(run.id, input, true);
+  const result = messages.at(-1);
+  assert.equal(result.position, "final");
+  receive({ type: "edit-input" });
+  const edit = messages.at(-1);
+  assert.deepEqual(edit.draft, { run: run.id, input });
+  receive({ type: "cancel-edit", revision: result.revision });
+  assert.equal(messages.at(-1), edit);
+  receive({ type: "cancel-edit", revision: edit.revision });
+  const restored = messages.at(-1);
+  assert.equal(restored.inputOpen, false);
+  assert.equal(restored.replay, result.replay);
+  assert.equal(restored.position, undefined);
+  assert.equal(restored.draft, undefined);
+  receive({ type: "edit-input" });
+  assert.deepEqual(messages.at(-1).draft, { run: run.id, input });
+});
+
 test("A sample survives a history refresh and clears when a file on its path changes", () => {
   const messages = [];
   let receive;
@@ -327,6 +482,7 @@ test("An explicit save writes only the selected Downloads file and refuses works
   try {
     const downloads = path.join(temp, "Downloads");
     const workspace = path.join(downloads, "project");
+    const simulatedRun = { ...run, roots: [workspace] };
     const outside = path.join(temp, "elsewhere");
     await Promise.all([fs.mkdir(workspace, { recursive: true }), fs.mkdir(outside)]);
     const jump = path.join(downloads, "escape");
@@ -350,16 +506,16 @@ test("An explicit save writes only the selected Downloads file and refuses works
         showErrorMessage: (text) => failures.push(text),
       },
     }, temp);
-    await exportTraceLogs(run, fixture);
+    await exportTraceLogs(simulatedRun, fixture);
     assert.match(await fs.readFile(file, "utf8"), /# InlineTrace log/);
     assert.deepEqual(failures, []);
     await assert.rejects(saveTraceFile(downloads, file, [], "overwrite"), { code: "EEXIST" });
     await assert.rejects(saveTraceFile(downloads, path.join(workspace, "trace.md"), [workspace], "data"), /outside the open workspace/);
     await assert.rejects(saveTraceFile(downloads, path.join(jump, "trace.md"), [], "data"), /inside Downloads/);
     destination = undefined;
-    await exportTraceLogs(run, fixture);
+    await exportTraceLogs(simulatedRun, fixture);
     choice = "Copy to Clipboard";
-    await exportTraceLogs(run, fixture);
+    await exportTraceLogs(simulatedRun, fixture);
     assert.match(copied, /Crash state/);
     assert.deepEqual((await fs.readdir(downloads)).sort(), ["chosen-trace.md", "escape", "project"]);
     assert.deepEqual(await fs.readdir(outside), []);

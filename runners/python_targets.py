@@ -45,7 +45,7 @@ def discover(source):
     return discover_tree(tree, source)
 
 
-def discover_tree(tree, source):
+def discover_tree(tree, source=None):
     registrations = {}
     django_calls = {"path", "re_path"}
     for node in tree.body:
@@ -53,7 +53,7 @@ def discover_tree(tree, source):
             django_calls.update(alias.asname or alias.name for alias in node.names if alias.name in django_calls)
     registration_names = django_calls | {"Route", "add_route", "add_api_route"}
     # Non-ASCII identifiers may normalize to a registration name during parsing.
-    scan_calls = not source.isascii() or any(name in source for name in registration_names)
+    scan_calls = source is None or not source.isascii() or any(name in source for name in registration_names)
     for node in ast.walk(tree) if scan_calls else ():
         if not isinstance(node, ast.Call):
             continue

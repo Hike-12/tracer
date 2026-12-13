@@ -1,6 +1,6 @@
 import type { JsonValue, ValueTrace } from "./traceStore";
 
-export const secretName = /KEY|SECRET|TOKEN|PASSWORD|AUTH|COOKIE/i;
+const secretName = /KEY|SECRET|TOKEN|PASSWORD|AUTH|COOKIE/i;
 
 export function readPreview(value: ValueTrace): JsonValue {
   try {

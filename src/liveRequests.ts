@@ -13,7 +13,7 @@ interface SavedRun {
   receivedAt: number;
 }
 
-export interface RequestSummary extends SavedRun {
+interface RequestSummary extends SavedRun {
   kind?: "request";
   method: string;
   path: string;
@@ -21,7 +21,7 @@ export interface RequestSummary extends SavedRun {
 }
 
 export type RunSummary = RequestSummary | (SavedRun & { kind: "sample" | "file" | "test"; label: string;
-  outcome: TraceSnapshot["outcome"] });
+  outcome: TraceSnapshot["outcome"]; status?: number });
 
 export function runLabel(row: RunSummary): string {
   return "label" in row ? row.label : row.method + " " + row.path;
@@ -29,6 +29,7 @@ export function runLabel(row: RunSummary): string {
 
 export function runStatus(row: RunSummary): string {
   if (!("label" in row)) return row.status ? String(row.status) : "No response";
+  if (row.status) return "HTTP " + row.status;
   return row.outcome === "completed" ? "Done" : row.outcome === "timeout" ? "Timed out" : "Stopped";
 }
 
@@ -208,7 +209,7 @@ export class LiveRequests implements vscode.Disposable {
       const common = { id: record.run.id, receivedAt: Date.now(), durationMs: record.trace.durationMs ?? 0 };
       const row: RunSummary = request ? { ...common, method: request.method, path: request.path.slice(0, 500), status: request.status }
         : { ...common, kind: record.trace.sample ? "sample" : record.trace.result?.kind === "test" ? "test" : "file",
-          outcome: record.trace.outcome, label: record.run.label.slice(0, 300) };
+          outcome: record.trace.outcome, status: record.trace.sample?.route?.status, label: record.run.label.slice(0, 300) };
       await this.persist(row, record);
       this.changed();
       await this.trim();

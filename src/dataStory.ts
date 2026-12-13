@@ -9,7 +9,7 @@ export interface StoryChange {
   value?: JsonValue;
 }
 
-export interface StoryStep extends SourceLocation {
+interface StoryStep extends SourceLocation {
   title: string;
   changes: StoryChange[];
 }

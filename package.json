@@ -1,8 +1,8 @@
 {
   "name": "inlinetrace",
   "displayName": "InlineTrace",
-  "description": "Give a Python function sample JSON and see what changes, one line at a time. Also traces local requests and code runs.",
-  "version": "0.5.3",
+  "description": "Follow JSON through a Flask route or Python function locally, with your server and database off.",
+  "version": "0.6.1",
   "publisher": "Aliqyaan",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -69,7 +69,7 @@
     "viewsWelcome": [
       {
         "view": "inlinetrace.requests",
-        "contents": "Click Try with JSON above a Python function to follow its values.\n[Try the demo](command:inlinetrace.tryDemo)\nRead the [guide](command:inlinetrace.openGuide) to try it on your code."
+        "contents": "Trace JSON locally with your app and database off.\n[Find Flask route](command:inlinetrace.findRoute)\n[Try the demo](command:inlinetrace.tryDemo)\nOr [choose a function](command:inlinetrace.pickFunction) in a Python file."
       }
     ],
     "taskDefinitions": [
@@ -99,6 +99,11 @@
       {
         "command": "inlinetrace.tryJson",
         "title": "InlineTrace: Try with JSON"
+      },
+      {
+        "command": "inlinetrace.findRoute",
+        "title": "InlineTrace: Find Flask Route",
+        "icon": "$(search)"
       },
       {
         "command": "inlinetrace.pickFunction",
@@ -190,6 +195,11 @@
         }
       ],
       "view/title": [
+        {
+          "command": "inlinetrace.findRoute",
+          "when": "view == inlinetrace.requests",
+          "group": "navigation@1"
+        },
         {
           "command": "inlinetrace.openInspector",
           "when": "view == inlinetrace.requests",
@@ -300,12 +310,14 @@
     "build": "tsc --noEmit && node esbuild.js",
     "test": "npm run build && node --test tests/runners.test.cjs tests/inspector.test.cjs tests/shape_trace.test.cjs tests/sample_trace.test.cjs",
     "test:api": "npm run build && node --test test/api.test.cjs test/live.test.cjs",
+    "test:webview": "npm run build && node --test test/webview.test.cjs",
     "vscode:prepublish": "npm run build"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
     "@types/vscode": "1.100.0",
     "esbuild": "^0.25.0",
+    "playwright-core": "1.65.2",
     "typescript": "5.9.3"
   }
 }

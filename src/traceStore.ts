@@ -8,7 +8,7 @@ export interface ValueTrace {
 
 export type JsonValue = null | string | number | boolean | JsonValue[] | { [key: string]: JsonValue };
 
-export interface IterationSample {
+interface IterationSample {
   iteration: number;
   values: Record<string, ValueTrace>;
 }
@@ -43,6 +43,7 @@ export interface TraceStep extends SourceLocation {
   removed?: string[];
   exception?: string;
   note?: string;
+  branch?: boolean;
   output?: JsonValue;
 }
 
@@ -78,8 +79,9 @@ export interface SampleIssue extends SourceLocation {
   call?: string;
 }
 
-export interface SampleTrace {
+interface SampleTrace {
   target: SourceLocation;
+  route?: { method: string; path: string; status?: number };
   input?: JsonValue;
   argument?: string;
   output?: JsonValue;

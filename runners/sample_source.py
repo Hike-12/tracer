@@ -2,14 +2,43 @@
 
 import ast
 import hashlib
+import os
+import re
+import stat
 import tokenize
+from bisect import bisect_right
+from collections import ChainMap, OrderedDict
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
+
+from python_targets import HTTP_METHODS
 
 
 FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 IGNORED = {".git", ".venv", "venv", "env", "site-packages", "dist-packages", "node_modules", "__pycache__"}
 MAX_SOURCE = 4_000_000
+ROUTING = re.compile(r"\b(?:Flask|Blueprint|register_blueprint|add_url_rule|add_resource)\b|@\s*[\w.]+\s*\.\s*(?:route|get|post|put|patch|delete)\b")
+
+
+@lru_cache(maxsize=4096)
+def allowed_source(roots, file):
+    return (file.suffix == ".py" and not any(part in IGNORED for part in file.parts)
+            and ".." not in file.parts and any(file.is_relative_to(root) for root in roots))
+
+
+@lru_cache(maxsize=1024)
+def module_candidates(roots, directories, name):
+    # Only cache path construction. Each run still checks for created, edited and deleted files.
+    parts = name.split(".")
+    candidates = []
+    if all(part.isidentifier() for part in parts):
+        for directory in directories:
+            base = directory.joinpath(*parts)
+            package, file = base / "__init__.py", base.with_suffix(".py")
+            if allowed_source(roots, file):
+                candidates.append((file.parent, base.name.lower(), package if allowed_source(roots, package) else None, file))
+    return tuple(candidates)
 
 
 class StopSample(Exception):
@@ -35,14 +64,31 @@ def expression_name(node):
     return ""
 
 
+def is_view(node):
+    return isinstance(node, ast.ClassDef) and any(
+        expression_name(base).split(".")[-1] in ("MethodView", "Resource") for base in node.bases
+    )
+
+
 def functions(body):
     for node in body:
         if isinstance(node, FUNCTION):
             yield node.name, node
+            # Flask factories can declare handlers inside create_app().
+            for nested in node.body:
+                if isinstance(nested, FUNCTION) and any(
+                    isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute)
+                    and item.func.attr in ("route", "get", "put", "post", "patch", "delete")
+                    for item in nested.decorator_list
+                ):
+                    yield nested.name, nested
         elif isinstance(node, ast.ClassDef):
+            view = is_view(node)
             for method in node.body:
-                if isinstance(method, FUNCTION) and any(expression_name(decorator) == "staticmethod"
-                                                        for decorator in method.decorator_list):
+                if isinstance(method, FUNCTION) and (
+                    (view and method.name.upper() in HTTP_METHODS) or
+                    any(expression_name(decorator) == "staticmethod" for decorator in method.decorator_list)
+                ):
                     yield node.name + "." + method.name, method
 
 
@@ -63,19 +109,50 @@ def imports(node, package):
 
 
 class Source:
-    def __init__(self, file, name, text):
+    def __init__(self, file, name, text, digest, stamp):
         self.file = file
         self.name = name
         self.package = name if file.name == "__init__.py" else name.rpartition(".")[0]
-        self.digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-        tree = ast.parse(text, filename=str(file))
-        self.functions = tuple(functions(tree.body))
+        self.digest = digest
+        self.stamp = stamp
+        self.size = len(text)
+        self.tree = ast.parse(text, filename=str(file))
+        self.functions = tuple(functions(self.tree.body))
+        self.starts = tuple(first_line(node) for _, node in self.functions)
+        self.definitions = {}
+        for label, function in self.functions:
+            self.definitions.setdefault(label, []).append(function)
+        self.local_names = {}
+        self.scopes = {}
+        self.view_methods = {}
+        self.lenses = None
+        self.routes = None
+        self.description = None
         self.members = {}
-        for node in tree.body:
+        for node in self.tree.body:
             if isinstance(node, FUNCTION):
                 self.members[node.name] = node
+                nested = {item.name: item for item in node.body if isinstance(item, FUNCTION)}
+                if nested:
+                    # Read the names available to views declared inside an app factory.
+                    # The factory itself is never invoked.
+                    scope = ChainMap(nested.copy(), self.members)
+                    for item in node.body:
+                        if isinstance(item, (ast.Import, ast.ImportFrom)):
+                            scope.update(imports(item, self.package))
+                        elif isinstance(item, ast.Assign):
+                            for target in item.targets:
+                                if isinstance(target, ast.Name):
+                                    scope[target.id] = item.value
+                    for child in nested.values():
+                        self.scopes[child] = scope
             elif isinstance(node, ast.ClassDef):
                 self.members[node.name] = node
+                if is_view(node):
+                    for method in node.body:
+                        if isinstance(method, FUNCTION) and not any(
+                                expression_name(decorator) == "staticmethod" for decorator in method.decorator_list):
+                            self.view_methods[node.name + "." + method.name] = method
                 for member, method in functions([node]):
                     self.members[member] = method
             elif isinstance(node, (ast.Import, ast.ImportFrom)):
@@ -88,77 +165,185 @@ class Source:
                 self.members[node.target.id] = node.value
 
     def at(self, line):
-        target = next(((name, node) for name, node in self.functions
-                       if first_line(node) <= line <= node.end_lineno), None)
-        if target is None:
-            raise StopSample("Put the cursor in a Python function or static method, then try again.", kind="input")
-        return target
+        # A factory can contain a view, so prefer the innermost definition.
+        for index in range(bisect_right(self.starts, line) - 1, -1, -1):
+            name, node = self.functions[index]
+            if line <= node.end_lineno:
+                return name, node
+        raise StopSample("Put the cursor in a Python function or static method, then try again.", kind="input")
+
+    def scope(self, node):
+        return self.scopes.get(node, self.members)
+
+
+class SourceCache:
+    """Bounded worker cache. Values, defaults and simulated state belong to a single run."""
+
+    def __init__(self):
+        self.entries = OrderedDict()
+        self.non_routes = OrderedDict()
+        self.size = 0
+        self.roots = {}
+
+    def root(self, path):
+        if path not in self.roots:
+            self.roots[path] = Path(path).resolve()
+        return self.roots[path]
+
+    def read(self, file, name, overlay, *, routes_only=False, info=None):
+        key = file, name
+        cached = self.entries.get(key)
+        stamp = None
+        if overlay is None:
+            if info is None:
+                info = file.stat()
+            if info.st_size > MAX_SOURCE or not stat.S_ISREG(info.st_mode):
+                raise StopSample("Couldn't read this Python file, or it's too large.", kind="input")
+            # Windows directory listings include timestamps and size, but not the file ID.
+            stamp = (info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_ino if os.name != "nt" else None)
+            if routes_only and self.non_routes.get(file) == stamp:
+                self.non_routes.move_to_end(file)
+                return None
+            if cached and stamp == cached.stamp:
+                self.entries.move_to_end(key)
+                return cached
+            if file.resolve() != file:
+                raise StopSample("Open the original Python file instead of a link.", kind="input")
+            with tokenize.open(file) as stream:
+                text = stream.read(MAX_SOURCE + 1)
+        else:
+            text = overlay
+        if len(text) > MAX_SOURCE:
+            raise StopSample("This Python file is too large to try with JSON.", kind="input")
+        if routes_only and not ROUTING.search(text):
+            if stamp is not None:
+                self.non_routes[file] = stamp
+                if len(self.non_routes) > 16_384:
+                    self.non_routes.popitem(last=False)
+            return None
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        if cached and digest == cached.digest:
+            if stamp is not None:
+                cached.stamp = stamp
+            self.entries.move_to_end(key)
+            return cached
+        source = Source(file, name, text, digest, stamp)
+        if cached:
+            self.size -= self.entries.pop(key).size
+        self.entries[key] = source
+        self.size += source.size
+        while len(self.entries) > 128 or self.size > 8_000_000:
+            self.size -= self.entries.popitem(last=False)[1].size
+        return source
 
 
 class Workspace:
-    def __init__(self, roots, overlays):
-        self.roots = tuple(dict.fromkeys(Path(root).resolve() for root in roots))
+    def __init__(self, roots, overlays, cache=None, *, discovering=False):
+        self.cache = cache or SourceCache()
+        self.roots = tuple(dict.fromkeys(self.cache.root(root) for root in roots))
         self.overlays = {Path(file).resolve(): text for file, text in overlays.items()}
         self.sources = {}
+        self.discovering = discovering
         self.lookups = {}
+        self.search_paths = {}
+        self.listings = {}
         self.total_source = 0
 
     def allowed(self, file):
-        return (file.suffix == ".py" and not any(part in IGNORED for part in file.parts)
-                and any(root in file.parents for root in self.roots))
+        return allowed_source(self.roots, file)
 
-    def entry(self, file):
-        file = Path(file).resolve()
+    def module_name(self, file):
         if not self.allowed(file):
             raise StopSample("Open a Python file inside the project.", kind="input")
-        relative = next(file.relative_to(root) for root in self.roots if root in file.parents)
+        relative = next(file.relative_to(root) for root in self.roots if file.is_relative_to(root))
         parts = list(relative.with_suffix("").parts)
         if parts[0] == "src" and len(parts) > 1:
             parts.pop(0)
         if parts[-1] == "__init__":
             parts.pop()
-        return self.read(file, ".".join(parts))
+        return ".".join(parts)
 
-    def read(self, file, name):
+    def entry(self, file):
+        file = Path(file)
+        if not self.allowed(file):
+            file = file.resolve()
+        return self.read(file, self.module_name(file))
+
+    def read(self, file, name, info=None):
+        if self.discovering:
+            return self.cache.read(file, name, self.overlays.get(file), info=info)
         if file in self.sources:
             return self.sources[file]
         if len(self.sources) >= 128:
             raise StopSample("This run needs more Python files than the reader can load.")
-        text = self.overlays.get(file)
-        if text is None:
-            if not file.is_file() or file.stat().st_size > MAX_SOURCE:
-                raise StopSample("Couldn't read this Python file, or it's too large.", kind="input")
-            with tokenize.open(file) as stream:
-                text = stream.read(MAX_SOURCE + 1)
-        if len(text) > MAX_SOURCE:
-            raise StopSample("This Python file is too large to try with JSON.", kind="input")
-        self.total_source += len(text)
+        source = self.cache.read(file, name, self.overlays.get(file), info=info)
+        self.total_source += source.size
         if self.total_source > 8_000_000:
             raise StopSample("The Python files used by this sample exceed the combined size limit.")
-        source = Source(file, name, text.replace("\r\n", "\n").replace("\r", "\n"))
         self.sources[file] = source
         return source
 
+    def directories(self, directory):
+        if directory not in self.search_paths:
+            search = []
+            parent = directory
+            while any(parent.is_relative_to(root) for root in self.roots):
+                search.append(parent)
+                if parent == parent.parent:
+                    break
+                parent = parent.parent
+            search.extend(root / "src" for root in self.roots)
+            search.extend(self.roots)
+            self.search_paths[directory] = tuple(dict.fromkeys(search))
+        return self.search_paths[directory]
+
+    def listing(self, directory):
+        # On Windows a single directory read includes the metadata for sibling modules.
+        # A listing lives for one request and is never shared across edits.
+        if os.name != "nt":
+            return None
+        if directory not in self.listings:
+            items = {}
+            try:
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        if len(items) >= 512:
+                            items = None
+                            break
+                        items[entry.name.lower()] = entry
+            except (FileNotFoundError, NotADirectoryError):
+                pass
+            except OSError:
+                items = None
+            self.listings[directory] = items
+        return self.listings[directory]
+
     def module(self, name, origin):
-        key = origin.file, name
+        key = origin.parent, name
         if key in self.lookups:
             return self.lookups[key]
-        parts = name.split(".")
         result = None
-        if all(part.isidentifier() for part in parts):
-            parents = [parent for parent in origin.file.parents
-                       if any(root == parent or root in parent.parents for root in self.roots)]
-            directories = dict.fromkeys([*parents, *(root / "src" for root in self.roots), *self.roots])
-            for directory in directories:
-                base = directory.joinpath(*parts)
-                for candidate in (base / "__init__.py", base.with_suffix(".py")):
-                    file = candidate.resolve()
-                    if self.allowed(file) and (file in self.overlays or file.is_file()):
-                        result = self.read(file, name)
-                        break
-                if result is not None:
-                    break
-        self.lookups[key] = result
+        for directory, key_name, package, file in module_candidates(self.roots, self.directories(origin.parent), name):
+            listing = self.listing(directory)
+            for candidate, match in ((package, key_name), (file, key_name + ".py")):
+                if candidate is None:
+                    continue
+                if candidate in self.overlays:
+                    info = None
+                else:
+                    if listing is not None and match not in listing:
+                        continue
+                    try:
+                        info = listing[match].stat() if listing is not None and candidate == file else candidate.stat()
+                    except (FileNotFoundError, NotADirectoryError):
+                        continue
+                result = self.read(candidate, name, info)
+                break
+            if result is not None:
+                break
+        if not self.discovering:
+            self.lookups[key] = result
         return result
 
     def member(self, name, origin):
