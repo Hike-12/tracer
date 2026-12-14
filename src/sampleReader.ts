@@ -55,8 +55,8 @@ export class SampleReader implements vscode.Disposable {
       let reply = "";
       const timer = setTimeout(() => fail("Reading the Python files took too long. Try a smaller input or folder."), timeout);
       const cancelled = () => fail("Sample cancelled.");
-      const closed = () => fail("The local Python reader stopped. Check the selected interpreter and try again.");
-      const failed = () => fail("Choose an installed Python interpreter, then try again.");
+      const closed = () => fail("Python started but the sample reader stopped before it could reply.");
+      const failed = () => fail("Couldn't start the Python interpreter. Choose Python 3.8 or newer in VS Code or set inlinetrace.pythonPath.");
       const cleanup = () => {
         clearTimeout(timer);
         child.off("error", failed);
@@ -73,11 +73,11 @@ export class SampleReader implements vscode.Disposable {
         reply += chunk;
         if (reply.length > maxReply) return fail("This sample is too large to display. Try a smaller input.");
         if (!chunk.endsWith("\n")) return;
-        cleanup();
         try {
           const result = JSON.parse(reply);
-          if (result.readerError) reject(new Error(result.readerError));
-          else resolve(result as T);
+          if (result.readerError) return fail(result.readerError);
+          cleanup();
+          resolve(result as T);
         } catch {
           fail("Couldn't read the sample result. Try a smaller input.");
         }

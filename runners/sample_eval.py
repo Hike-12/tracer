@@ -9,6 +9,7 @@ import re
 from collections import ChainMap
 from itertools import islice
 
+from python_targets import subscript_key
 from sample_flask import Fields, Request, Response, http_status
 from sample_source import FUNCTION, Reference, StopSample, expression_name, imports
 
@@ -508,7 +509,7 @@ class Evaluate:
             return (lambda: self.read_name(frame, node.id, values)), (lambda value: values.__setitem__(node.id, value))
         if isinstance(node, ast.Subscript):
             parent = self.expression(node.value, frame, values)
-            key = self.expression(node.slice, frame, values)
+            key = self.expression(subscript_key(node), frame, values)
             return (lambda: parent[key]), (lambda value: self.set_item(parent, key, value))
         if isinstance(node, ast.Attribute) and (self.request or self.replacements):
             parent = self.expression(node.value, frame, values)
@@ -545,7 +546,7 @@ class Evaluate:
                 parent = self.expression(node.value, frame, values)
                 if isinstance(parent, Fields):
                     raise TypeError("Request fields are read-only")
-                del parent[self.expression(node.slice, frame, values)]
+                del parent[self.expression(subscript_key(node), frame, values)]
                 self.mutation += 1
             else:
                 raise StopSample("This line deletes something other than a value or collection item.")
@@ -582,7 +583,7 @@ class Evaluate:
         if isinstance(node, ast.Name):
             return self.read_name(frame, node.id, values)
         if isinstance(node, ast.Subscript):
-            return read(node.value)[read(node.slice)]
+            return read(node.value)[read(subscript_key(node))]
         if isinstance(node, ast.Slice):
             return slice(read(node.lower), read(node.upper), read(node.step))
         if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
@@ -662,20 +663,21 @@ class Evaluate:
                 if isinstance(reference, Reference):
                     return self.import_value(reference, frame)
                 return self.constant(frame.source, name, frame.members[name])
-            if self.request or self.replacements:
-                receiver = read(node.value)
-                if isinstance(receiver, SampleRecord):
-                    if node.attr not in receiver:
-                        raise StopSample(f"Add the field '{node.attr}' to the sample return for {receiver.call}.",
-                                         call=receiver.call, kind="input")
-                    return receiver[node.attr]
-                if isinstance(receiver, Request):
-                    return receiver.attribute(node.attr)
-                if isinstance(receiver, Response):
-                    if node.attr == "status_code":
-                        return receiver.status
-                    if node.attr == "json":
-                        return receiver.get_json()
+            # A call such as lookup(id).price needs its first sample return before
+            # we can read the field, even when tracing a function without a request.
+            receiver = read(node.value)
+            if isinstance(receiver, SampleRecord):
+                if node.attr not in receiver:
+                    raise StopSample(f"Add the field '{node.attr}' to the sample return for {receiver.call}.",
+                                     call=receiver.call, kind="input")
+                return receiver[node.attr]
+            if isinstance(receiver, Request):
+                return receiver.attribute(node.attr)
+            if isinstance(receiver, Response):
+                if node.attr == "status_code":
+                    return receiver.status
+                if node.attr == "json":
+                    return receiver.get_json()
         raise StopSample(f"The sample can't read {type(node).__name__} on this line.")
 
     def comprehension(self, node, frame, values):
@@ -757,7 +759,7 @@ class Evaluate:
     def call(self, node, frame, values, awaited=False):
         name = expression_name(node.func)
         reference = self.reference(name, frame, values)
-        qualified = reference.name if isinstance(reference, Reference) else name or ast.unparse(node.func)[:160]
+        qualified = reference.name if isinstance(reference, Reference) else name or frame.source.call_name(node.func)
         replacements = [qualified, name]
         if isinstance(reference, str):
             qualified = ".".join(filter(None, [frame.source.name, name]))

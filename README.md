@@ -4,7 +4,7 @@ Paste a Flask URL and sample JSON to see what your handler would return. Step in
 
 ## Try it in VS Code
 
-1. In VS Code 1.100 or newer, run **Extensions: Install from VSIX…** and select `inlinetrace-0.6.2.vsix`. Open your project folder and select a Python interpreter. Samples use the Python standard library.
+1. In VS Code 1.100 or newer, run **Extensions: Install from VSIX…** and select `inlinetrace-0.6.3.vsix`. Open your project folder and choose Python 3.8 or newer. Samples use only the Python standard library.
 2. Open **InlineTrace → Find Flask route** and paste a method and URL such as `POST {{baseUrl}}/api/orders/42?coupon=SAVE`. You can also click **Try route with JSON** above a handler or **Try with JSON** above a function.
 3. Paste a sample body or choose **Use example** when available. **Format** indents pasted JSON. Choose **Play sample** to step through the code or **Run to result** to go straight to the response.
 
@@ -17,6 +17,8 @@ Press **Ctrl+Alt+P** (**⌘⌥P** on Mac) to turn InlineTrace off or on. You can
 If the code needs a database or service, choose **Give sample return** and supply the JSON the call should return. The reader evaluates supported Python operations without importing the app or sending a request. It skips decorators and middleware and stops at operations it cannot follow.
 
 For long runs, choose **Calls only** or search **Steps** by file, function, variable, or line. The reader accepts Python files up to 4 MB each. It keeps up to 8,192 steps within a 2 MB step budget. **Final** still shows the result when a longer sample finishes.
+
+If VS Code misses your interpreter, open Settings, search for `inlinetrace.pythonPath`, and paste the full path to your Python executable. Leave it blank to follow VS Code’s interpreter selection.
 
 See the [guide with screenshots](./docs/guide.md) for a first run, changing a variable mid-function, and switching between saved runs.
 

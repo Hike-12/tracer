@@ -120,8 +120,9 @@ class Payload:
     def expensive(self):
         raise AssertionError("property must not run")
 
-@dataclass(slots=True)
+@dataclass
 class Order:
+    __slots__ = ("quantity", "token")
     quantity: int
     token: str
 

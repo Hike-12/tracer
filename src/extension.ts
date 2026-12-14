@@ -436,6 +436,10 @@ export function activate(context: vscode.ExtensionContext): void {
       decorations.refresh();
     }),
     vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration("inlinetrace.pythonPath") || event.affectsConfiguration("python.defaultInterpreterPath")) {
+        samples.invalidateRoutes();
+        lensesChanged.fire();
+      }
       if (event.affectsConfiguration("inlinetrace.maxValueLength")) {
         decorations.refresh();
       }

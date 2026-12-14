@@ -22,9 +22,9 @@ async function selectedInterpreter(uri: vscode.Uri): Promise<PythonCommand | und
   try {
     const api = await environments?.activate();
     const environment = await api?.getEnvironment(uri);
-    if (environment) {
-      return environment.execInfo.activatedRun ?? environment.execInfo.run;
-    }
+    const info = environment?.execInfo;
+    if (info?.activatedRun?.executable) return info.activatedRun;
+    if (info?.run?.executable) return info.run;
   } catch {
     // Older environments can still be resolved by the Python extension.
   }
@@ -39,15 +39,25 @@ async function selectedInterpreter(uri: vscode.Uri): Promise<PythonCommand | und
   }
 }
 
+function expandPath(value: string | undefined, root: string): string | undefined {
+  return value?.trim().replace(/^"(.+)"$/, "$1").replaceAll("${workspaceFolder}", root)
+    .replaceAll("${userHome}", process.env.USERPROFILE ?? process.env.HOME ?? "");
+}
+
 export async function resolvePython(uri: vscode.Uri, root: string): Promise<PythonCommand> {
+  const override = expandPath(vscode.workspace.getConfiguration("inlinetrace", uri).get<string>("pythonPath"), root);
+  if (override) {
+    // An explicit choice must never silently run the app in a different environment.
+    return { executable: /[\\/]/.test(override) ? path.resolve(root, override) : override };
+  }
+
   const selected = await selectedInterpreter(uri);
   if (selected) {
     return selected;
   }
 
   const platformPath = process.platform === "win32" ? ["Scripts", "python.exe"] : ["bin", "python3"];
-  const configured = vscode.workspace.getConfiguration("python", uri).get<string>("defaultInterpreterPath");
-  const configuredPath = configured?.replaceAll("${workspaceFolder}", root).replaceAll("${userHome}", process.env.USERPROFILE ?? process.env.HOME ?? "");
+  const configuredPath = expandPath(vscode.workspace.getConfiguration("python", uri).get<string>("defaultInterpreterPath"), root);
   const environments = [
     configuredPath ? path.resolve(root, configuredPath) : undefined,
     path.join(root, ".venv"),

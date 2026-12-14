@@ -124,6 +124,16 @@ test("Flask finds a blueprint app factory and accepts the selected route method"
   assert.equal(trace("service.py").lines[7].exception, undefined);
 });
 
+test("An explicit Flask factory starts the app and resolves its blueprint", () => {
+  const { store } = run("flask", "views.py", "update", {
+    method: "PUT", pathParams: { widget_id: 6 }, query: "tag=manual",
+    headers: { "X-Fixture": "configured" }, body: { bonus: 3 },
+  }, { pythonApp: "app:create_app()" });
+  assert.equal(store.result.status, 200);
+  assert.equal(store.result.path, "/v1/widgets/6");
+  assert.deepEqual(JSON.parse(store.result.bodyPreview), { score: 18, source: "configured", tag: "manual" });
+});
+
 test("Django infers settings from manage.py and resolves included URLs", () => {
   const { store, trace, snapshot, target } = run("django", "config/views.py", "widget", {
     method: "GET", pathParams: { item_id: 21 }, query: "limit=21",

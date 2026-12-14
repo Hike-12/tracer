@@ -52,7 +52,13 @@ export function registerCodeLens(reader: SampleReader, onDidChangeCodeLenses: vs
     }, signal);
   }
 
-  return vscode.languages.registerCodeLensProvider({ language: "python", scheme: "file" }, {
+  const clearCache = onDidChangeCodeLenses(() => {
+    for (const document of vscode.workspace.textDocuments) {
+      cache.get(document)?.abort.abort();
+      cache.delete(document);
+    }
+  });
+  const provider = vscode.languages.registerCodeLensProvider({ language: "python", scheme: "file" }, {
     onDidChangeCodeLenses,
     async provideCodeLenses(document, token) {
       const activity = tracingSignal();
@@ -69,7 +75,7 @@ export function registerCodeLens(reader: SampleReader, onDidChangeCodeLenses: vs
       }
       try {
         const { targets, functions } = await entry.lenses;
-        if (activity.aborted || token.isCancellationRequested || document.version !== version) {
+        if (entry.abort.signal.aborted || activity.aborted || token.isCancellationRequested || document.version !== version) {
           return [];
         }
         if (entry.rendered) return entry.rendered;
@@ -99,6 +105,7 @@ export function registerCodeLens(reader: SampleReader, onDidChangeCodeLenses: vs
       }
     },
   });
+  return vscode.Disposable.from(clearCache, provider);
 }
 
 function withoutSecrets(value: Json): Json {

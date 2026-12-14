@@ -82,6 +82,9 @@ def suspension_offsets(code):
     for instruction in dis.get_instructions(code):
         if instruction.opname.startswith("YIELD"):
             offsets.add(instruction.offset)
+            if instruction.opname == "YIELD_FROM" and previous:
+                # Older CPython rewinds to the preceding instruction to resume YIELD_FROM.
+                offsets.add(previous.offset)
         elif instruction.opname == "RESUME" and previous and previous.opname.startswith("YIELD"):
             # Some CPython versions report the following RESUME as f_lasti on suspension.
             offsets.add(instruction.offset)

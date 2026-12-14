@@ -159,7 +159,9 @@ class Request:
 
 
 def http_status(name):
-    member = name.removeprefix("http.HTTPStatus.").removesuffix(".value")
+    member = name[len("http.HTTPStatus."):]
+    if member.endswith(".value"):
+        member = member[:-len(".value")]
     if member not in HTTPStatus.__members__:
         raise StopSample(f"The sample can't read {name}.")
     return HTTPStatus[member].value

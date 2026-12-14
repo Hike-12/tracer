@@ -51,10 +51,15 @@ export class SampleCommand implements vscode.Disposable {
       .filter(folder => folder.uri.scheme === "file").map(folder => folder.uri.fsPath)])];
   }
 
+  invalidateRoutes(): void {
+    this.routeLists.clear();
+    this.revision++;
+  }
+
   private watchRoutes(): void {
     if (this.routeWatch) return;
     const watcher = vscode.workspace.createFileSystemWatcher("**/*.py");
-    const invalidate = () => { this.routeLists.clear(); this.revision++; };
+    const invalidate = () => this.invalidateRoutes();
     this.routeWatch = vscode.Disposable.from(watcher, watcher.onDidChange(invalidate), watcher.onDidCreate(invalidate),
       watcher.onDidDelete(invalidate), vscode.workspace.onDidChangeWorkspaceFolders(invalidate),
       vscode.workspace.onDidChangeTextDocument(({ document, contentChanges }) => {

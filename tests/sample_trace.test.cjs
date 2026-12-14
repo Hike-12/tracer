@@ -201,6 +201,43 @@ test("Use example follows a forwarded body across services and respects unsaved 
   assert.deepEqual((await read(options)).target.bodyExample, example);
 });
 
+test("A route can read, edit, delete and slice nested JSON with the same example on Python 3.8 and newer", async t => {
+  const root = projectFiles(t, {
+    "cart.py": [
+      "from flask import request",
+      "@app.post('/cart')",
+      "def cart():",
+      "    items = request.json['items']",
+      "    count = items[0]['qty']",
+      "    items[0]['qty'] += 1",
+      "    del items[0]['name']",
+      "    return {'count': count, 'first': items[0], 'rest': items[1:]}",
+    ].join("\n"),
+  });
+  const read = sampleWorker(t, root);
+  const options = { file: path.join(root, "cart.py"), line: 3 };
+  const { target } = await read({ ...options, action: "describe" });
+  assert.equal(target.bodyExample.items[0].qty, 1);
+  const trace = await read({ ...options, route: { method: "POST", path: "/cart", url: "/cart" },
+    input: JSON.stringify({ items: [{ name: "Tea", qty: 2 }, { qty: 4 }] }) });
+  assert.deepEqual(trace.sample.output, { count: 2, first: { qty: 3 }, rest: [{ qty: 4 }] });
+  assert.deepEqual(trace.sample.input.body.items[0], { name: "Tea", qty: 2 });
+});
+
+test("The reader accepts all configured roots and rejects a shared path prefix outside them", async t => {
+  const root = projectFiles(t, {
+    "app/main.py": "def run(): return 1",
+    "app-copy/main.py": "def run(): return 2",
+    "services/main.py": "def run(): return 3",
+  });
+  const read = sampleWorker(t, root);
+  const roots = [path.join(root, "app"), path.join(root, "services")];
+  const describe = dir => read({ roots, action: "describe", file: path.join(root, dir, "main.py"), line: 1 });
+  assert.equal((await describe("services")).target.name, "run");
+  assert.equal((await describe("app-copy")).issue.kind, "input");
+  assert.equal((await describe("app")).target.name, "run");
+});
+
 test("A sample return can supply nested row fields and local edits without opening the database", t => {
   const root = projectFiles(t, {
     "api.py": [
@@ -231,6 +268,22 @@ test("A sample return can supply nested row fields and local edits without openi
   assert.equal(result.steps.find(step => step.note === "Used sample return for repo.fetch").output.total, 28);
   assert.equal(JSON.parse(result.steps.find(step => step.line === 8).values.order.preview).total, 35);
   assert(!fs.existsSync(path.join(root, "private-database")));
+});
+
+test("A multiline call after non-ASCII text keeps its name when supplying a sample return", t => {
+  const root = projectFiles(t, {
+    "api.py": [
+      "from database import Order",
+      "def price(ids):",
+      "    return {'city': '東京', 'amount': Order.query.filter_by(",
+      "        id=ids[0]).first().amount}",
+    ].join("\n"),
+  });
+  const params = { line: 2, input: "[42]", argument: "ids" };
+  const lookup = sample(root, "api.py", params).sample.issue.call;
+  assert.equal(lookup.replace(/\s+/g, ""), "Order.query.filter_by(id=ids[0]).first");
+  const returns = JSON.stringify({ [lookup]: { amount: 65 } });
+  assert.deepEqual(sample(root, "api.py", { ...params, returns }).sample.output, { city: "東京", amount: 65 });
 });
 
 test("A chained database lookup can be replaced and a Flask response keeps its JSON and assigned status", t => {

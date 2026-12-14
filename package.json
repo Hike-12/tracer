@@ -2,7 +2,7 @@
   "name": "inlinetrace",
   "displayName": "InlineTrace",
   "description": "Follow JSON through a Flask route or Python function locally, with your server and database off.",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "publisher": "Aliqyaan",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -283,6 +283,12 @@
           "scope": "resource",
           "default": false,
           "description": "Include library and package code when recording scripts, requests and tests."
+        },
+        "inlinetrace.pythonPath": {
+          "type": "string",
+          "scope": "machine-overridable",
+          "default": "",
+          "description": "Path to a Python 3.8 or newer executable. Leave blank to use the interpreter selected in VS Code."
         },
         "inlinetrace.pythonApp": {
           "type": "string",

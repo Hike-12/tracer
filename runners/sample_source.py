@@ -21,10 +21,20 @@ MAX_SOURCE = 4_000_000
 ROUTING = re.compile(r"\b(?:Flask|Blueprint|register_blueprint|add_url_rule|add_resource)\b|@\s*[\w.]+\s*\.\s*(?:route|get|post|put|patch|delete)\b")
 
 
+def relative_to_root(path, roots):
+    for root in roots:
+        try:
+            return path.relative_to(root)
+        except ValueError:
+            continue
+    return None
+
+
 @lru_cache(maxsize=4096)
-def allowed_source(roots, file):
-    return (file.suffix == ".py" and not any(part in IGNORED for part in file.parts)
-            and ".." not in file.parts and any(file.is_relative_to(root) for root in roots))
+def source_path(roots, file):
+    if file.suffix != ".py" or any(part in IGNORED or part == ".." for part in file.parts):
+        return None
+    return relative_to_root(file, roots)
 
 
 @lru_cache(maxsize=1024)
@@ -36,8 +46,9 @@ def module_candidates(roots, directories, name):
         for directory in directories:
             base = directory.joinpath(*parts)
             package, file = base / "__init__.py", base.with_suffix(".py")
-            if allowed_source(roots, file):
-                candidates.append((file.parent, base.name.lower(), package if allowed_source(roots, package) else None, file))
+            if source_path(roots, file) is not None:
+                package = package if source_path(roots, package) is not None else None
+                candidates.append((file.parent, base.name.lower(), package, file))
     return tuple(candidates)
 
 
@@ -117,6 +128,10 @@ class Source:
         self.stamp = stamp
         self.size = len(text)
         self.tree = ast.parse(text, filename=str(file))
+        # Python 3.8 has no ast.unparse. Index its normalized source once instead of
+        # scanning the whole file for each chained call. AST columns count UTF-8 bytes.
+        self.source_lines = None if hasattr(ast, "unparse") else text.encode("utf-8").split(b"\n")
+        self.call_names = {}
         self.functions = tuple(functions(self.tree.body))
         self.starts = tuple(first_line(node) for _, node in self.functions)
         self.definitions = {}
@@ -174,6 +189,18 @@ class Source:
 
     def scope(self, node):
         return self.scopes.get(node, self.members)
+
+    def call_name(self, node):
+        if node not in self.call_names:
+            if self.source_lines is None:
+                name = ast.unparse(node)
+            else:
+                lines = self.source_lines[node.lineno - 1:node.end_lineno]
+                lines[-1] = lines[-1][:node.end_col_offset]
+                lines[0] = lines[0][node.col_offset:]
+                name = b"\n".join(lines).decode("utf-8")
+            self.call_names[node] = name[:160]
+        return self.call_names[node]
 
 
 class SourceCache:
@@ -251,12 +278,12 @@ class Workspace:
         self.total_source = 0
 
     def allowed(self, file):
-        return allowed_source(self.roots, file)
+        return source_path(self.roots, file) is not None
 
     def module_name(self, file):
-        if not self.allowed(file):
+        relative = source_path(self.roots, file)
+        if relative is None:
             raise StopSample("Open a Python file inside the project.", kind="input")
-        relative = next(file.relative_to(root) for root in self.roots if file.is_relative_to(root))
         parts = list(relative.with_suffix("").parts)
         if parts[0] == "src" and len(parts) > 1:
             parts.pop(0)
@@ -288,7 +315,7 @@ class Workspace:
         if directory not in self.search_paths:
             search = []
             parent = directory
-            while any(parent.is_relative_to(root) for root in self.roots):
+            while relative_to_root(parent, self.roots) is not None:
                 search.append(parent)
                 if parent == parent.parent:
                     break

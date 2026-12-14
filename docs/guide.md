@@ -2,7 +2,7 @@
 
 ## Start from a Postman URL
 
-Open the Flask project folder in VS Code. You only need a Python interpreter for a sample. Leave the server off and keep your database disconnected.
+Open the Flask project folder in VS Code. Samples need Python 3.8 or newer. Leave the server off and keep your database disconnected.
 
 1. Open **InlineTrace** in the sidebar and choose **Find Flask route**. You can also run **InlineTrace: Find Flask Route** from the Command Palette.
 2. Paste a method and URL, such as `POST {{baseUrl}}/api/orders/42?coupon=SAVE`. You can type part of the path, handler name or filename instead. Pick the matching handler. InlineTrace drops the host and keeps the path and query.
@@ -12,6 +12,16 @@ Open the Flask project folder in VS Code. You only need a Python interpreter for
 If the handler reads headers, open **Extra inputs → Headers** and enter a JSON object such as `{"X-Region": "IN"}`. Use made-up credentials. No HTTP request is sent.
 
 Already looking at the code? Click **Try route with JSON** above the handler. For an ordinary Python function, click **Try with JSON**. Both work with unsaved edits.
+
+## Choose your Python interpreter
+
+InlineTrace normally uses the interpreter selected in VS Code. If **Python: Select Interpreter** misses your environment, you can choose it just for InlineTrace.
+
+1. In a terminal where your project’s Python works, run `python -c "import sys; print(sys.executable)"`.
+2. Open VS Code Settings and search for `inlinetrace.pythonPath`. Paste the printed path, including `python.exe` on Windows. Choose the **Workspace** tab to apply it to this project only.
+3. Try the sample again. Clear the setting to follow VS Code’s interpreter selection.
+
+Samples work without Flask installed. Recording real requests and running tests use your project’s installed dependencies.
 
 ## Try a checkout in eight files
 

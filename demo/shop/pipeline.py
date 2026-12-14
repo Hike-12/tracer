@@ -1,3 +1,5 @@
+from typing import Optional
+
 from .cart import normalize_cart
 from .delivery import delivery_for
 from .discounts import discount_for
@@ -21,6 +23,6 @@ def build_quote(cart: dict) -> dict:
     return {"id": saved["id"], **quote}
 
 
-def review_quote(quote_id: int) -> dict | None:
+def review_quote(quote_id: int) -> Optional[dict]:
     quote = load_quote(quote_id)
     return staff_summary(quote) if quote else None

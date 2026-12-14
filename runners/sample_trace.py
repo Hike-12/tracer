@@ -10,10 +10,15 @@ from pathlib import Path
 from time import perf_counter
 
 if __name__ == "__main__":
+    if sys.version_info < (3, 8):
+        version = f"{sys.version_info.major}.{sys.version_info.minor}"
+        message = f"Python {version} is selected. Choose Python 3.8 or newer in VS Code or set inlinetrace.pythonPath."
+        print(json.dumps({"readerError": message}))
+        sys.exit(1)
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from flask_routes import find_routes, resolve_routes
-from python_targets import discover_tree
+from python_targets import discover_tree, subscript_key
 from sample_eval import Evaluate, PythonError, Parameter, SampleRecord, signature
 from sample_flask import Fields, Request, Response
 from sample_source import FUNCTION, Reference, SourceCache, StopSample, Workspace, expression_name, first_line, imports
@@ -299,8 +304,11 @@ def starter_fields(workspace, source, node, sample, body_name=None, depth=0):
             return aliases.get(expr.id)
         if isinstance(expr, ast.BoolOp) and isinstance(expr.op, ast.Or):
             return input_path(expr.values[0])
-        if isinstance(expr, ast.Subscript) and isinstance(expr.ctx, ast.Load) and isinstance(expr.slice, ast.Constant):
-            base, key = expr.value, expr.slice.value
+        if isinstance(expr, ast.Subscript) and isinstance(expr.ctx, ast.Load):
+            index = subscript_key(expr)
+            if not isinstance(index, ast.Constant):
+                return None
+            base, key = expr.value, index.value
             if type(key) is int:
                 key = 0
             elif type(key) is not str:

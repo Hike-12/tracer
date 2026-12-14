@@ -14,6 +14,11 @@ from dataclasses import dataclass, field
 from itertools import chain, islice
 from pathlib import Path
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from python_targets import subscript_key
+
 
 FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 HTTP = {"get", "post", "put", "patch", "delete", "options", "head", "route", "api_route"}
@@ -320,7 +325,8 @@ class Project:
             return left if left is not UNKNOWN else self.annotation(module, node.right, depth + 1)
         if isinstance(node, ast.Subscript):
             name = qualified(node.value).split(".")[-1]
-            arguments = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
+            index = subscript_key(node)
+            arguments = index.elts if isinstance(index, ast.Tuple) else [index]
             if name in {"Optional", "Annotated", "Required", "NotRequired", "Mapped", "Union"}:
                 return self.annotation(module, arguments[0], depth + 1)
             if name in {"list", "List", "Sequence", "set", "Set", "tuple", "Tuple"}:
@@ -584,7 +590,7 @@ class Simulator:
             return [self.value(function, values, item) for item in node.elts[:8]]
         if isinstance(node, ast.Subscript):
             obj = self.value(function, values, node.value, nested=True)
-            key = self.value(function, values, node.slice)
+            key = self.value(function, values, subscript_key(node))
             if isinstance(obj, dict) and type(key) is str:
                 return obj.read(key, default, nested) if isinstance(obj, Payload) else obj.get(key, default)
             if isinstance(obj, list) and type(key) is int and -len(obj) <= key < len(obj):
@@ -658,7 +664,7 @@ class Simulator:
                 values[target.id] = "***" if SECRET.search(target.id) else value
         elif isinstance(target, (ast.Subscript, ast.Attribute)):
             obj = self.value(function, values, target.value, nested=True)
-            key = target.attr if isinstance(target, ast.Attribute) else self.value(function, values, target.slice)
+            key = target.attr if isinstance(target, ast.Attribute) else self.value(function, values, subscript_key(target))
             if isinstance(obj, dict) and type(key) is str:
                 if remove:
                     obj.pop(key, None)

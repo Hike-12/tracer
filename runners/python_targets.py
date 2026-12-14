@@ -1,9 +1,18 @@
 """Find traceable Python definitions without importing the workspace."""
 
 import ast
+import sys
 
 
 HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "TRACE")
+
+
+def subscript_key(node):
+    # Python 3.8 wraps a simple key in ast.Index, but leaves slices like [1:] alone.
+    key = node.slice
+    if sys.version_info < (3, 9) and isinstance(key, ast.Index):
+        return key.value
+    return key
 
 
 def name_of(node):
@@ -115,7 +124,6 @@ def discover_tree(tree, source=None):
 
 if __name__ == "__main__":
     import json
-    import sys
     from pathlib import Path
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))

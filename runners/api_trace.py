@@ -151,10 +151,11 @@ def discover_app(file, root, target, request, override):
         symbol = symbol if sep else "app"
         if not module or not symbol:
             raise TraceError("Use module:app or module:create_app() for inlinetrace.pythonApp.")
-        app = getattr(importlib.import_module(module), symbol.removesuffix("()"), None)
+        factory = symbol.endswith("()")
+        app = getattr(importlib.import_module(module), symbol[:-2] if factory else symbol, None)
         if app is None:
             raise TraceError("The configured Python app entrypoint was not found.")
-        if symbol.endswith("()"):
+        if factory:
             app = app()
         match = matching_route(app, file, target, request)
         if match:

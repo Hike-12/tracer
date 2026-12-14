@@ -138,9 +138,12 @@ test("Changing the same sample compares the response and identifies the first di
 
 test("The local reader recovers after a failed launch and cancellation and serializes overlapping samples", { timeout: 30000 }, async t => {
   let executable = path.join(root, "missing-python");
-  const { SampleReader } = loadInspector({ extensions: { getExtension: () => ({
-    activate: async () => ({ getEnvironment: async () => ({ execInfo: { run: { executable } } }) }),
-  }) } });
+  const { SampleReader } = loadInspector({
+    workspace: { getConfiguration: () => ({ get: () => "" }) },
+    extensions: { getExtension: () => ({
+      activate: async () => ({ getEnvironment: async () => ({ execInfo: { run: { executable } } }) }),
+    }) },
+  });
   const folder = path.join(root, "demo");
   const uri = { fsPath: path.join(folder, "shop", "routes.py") };
   const reader = new SampleReader(path.join(root, "runners", "sample_trace.py"));
@@ -157,6 +160,26 @@ test("The local reader recovers after a failed launch and cancellation and seria
   assert.equal(get.target.name, "review");
   reader.dispose();
   await assert.rejects(read(11), /cancelled/);
+});
+
+test("An explicit Python path bypasses VS Code discovery and a failed choice never runs a different interpreter", async t => {
+  const folder = path.join(root, "demo");
+  const uri = { fsPath: path.join(folder, "shop", "routes.py") };
+  let setting = '"${workspaceFolder}/missing env/python"';
+  let lookups = 0;
+  const { SampleReader } = loadInspector({
+    workspace: { getConfiguration: section => ({
+      get: name => section === "inlinetrace" && name === "pythonPath" ? setting : undefined,
+    }) },
+    extensions: { getExtension() { lookups++; } },
+  });
+  const reader = new SampleReader(path.join(root, "runners", "sample_trace.py"));
+  t.after(() => reader.dispose());
+  const read = () => reader.read(uri, [folder], { action: "describe", line: 11 });
+  await assert.rejects(read(), /3\.8.*inlinetrace\.pythonPath/);
+  setting = process.env.INLINETRACE_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
+  assert.equal((await read()).target.name, "quote");
+  assert.equal(lookups, 0);
 });
 
 test("Launcher preserves a quoted interpreter path and rejects shell syntax outside quotes", () => {
